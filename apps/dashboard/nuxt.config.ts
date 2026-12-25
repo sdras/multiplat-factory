@@ -22,8 +22,8 @@ export default defineNuxtConfig({
       htmlAttrs: { lang: 'en' },
       meta: [
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-        { name: 'color-scheme', content: 'dark' },
-        { name: 'theme-color', content: '#1a1917' },
+        { name: 'color-scheme', content: 'light dark' },
+        { name: 'theme-color', content: '#eef0f3' },
       ],
       link: [
         {

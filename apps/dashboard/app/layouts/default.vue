@@ -47,6 +47,10 @@ useHead(() => ({
   },
   meta: [
     {
+      name: 'color-scheme',
+      content: !isBoard.value ? 'dark' : theme.value,
+    },
+    {
       name: 'theme-color',
       content: !isBoard.value ? '#1a1917' : theme.value === 'dark' ? '#1c1b19' : '#eef0f3',
     },

@@ -9,16 +9,22 @@ const points = (mark: ReviewMark) =>
   <svg class="review-marks" :viewBox="`0 0 ${width} ${height}`" aria-hidden="true">
     <defs>
       <marker :id="marker" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto">
-        <path d="M0 0 L9 4.5 L0 9 Z" fill="#ecadff" />
+        <path d="M0 0 L9 4.5 L0 9 Z" fill="var(--accent, #ee6a1f)" />
       </marker>
     </defs>
-    <g v-for="(mark, i) in marks" :key="i" stroke="#ecadff" stroke-width="3" fill="none">
+    <g
+      v-for="(mark, i) in marks"
+      :key="i"
+      stroke="var(--accent, #ee6a1f)"
+      stroke-width="3"
+      fill="none"
+    >
       <circle
         v-if="mark.kind === 'pin'"
         :cx="mark.points[0]!.x * width"
         :cy="mark.points[0]!.y * height"
         :r="width * 0.014"
-        fill="#44304e"
+        fill="var(--panel, #1c1b19)"
         vector-effect="non-scaling-stroke"
       />
       <rect

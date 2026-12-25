@@ -79,41 +79,6 @@ function viewProposal() {
       <p v-if="review.error.value" class="review-error" role="alert">{{ review.error.value }}</p>
       <template v-if="entry">
         <p class="design-review-intro">{{ entry.text }}</p>
-        <fieldset
-          class="design-skill-choice"
-          :disabled="review.sending.value"
-          aria-describedby="impeccable-description"
-        >
-          <legend>Would you like to add Impeccable?</legend>
-          <p id="impeccable-description">
-            Impeccable is an optional design skill that guides layout, typography, color, and
-            accessibility. We’ll add it to Factory’s project files and use it for these mockups and
-            the version you build.
-          </p>
-          <a href="https://impeccable.style" target="_blank" rel="noopener noreferrer"
-            >About Impeccable ↗</a
-          >
-          <label for="impeccable-yes"
-            ><input
-              id="impeccable-yes"
-              v-model="impeccable"
-              name="impeccable"
-              type="radio"
-              value="yes"
-              required
-            /><span>Yes, add Impeccable</span></label
-          >
-          <label for="impeccable-no"
-            ><input
-              id="impeccable-no"
-              v-model="impeccable"
-              name="impeccable"
-              type="radio"
-              value="no"
-              required
-            /><span>No, continue without it</span></label
-          >
-        </fieldset>
         <p class="small muted">
           {{ entry.target }} · Concept previews, not working screens. Your app is unchanged.
         </p>
@@ -256,14 +221,14 @@ function viewProposal() {
   width: min(1240px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule);
   border-radius: 16px;
-  background: var(--surface, #292630);
+  background: var(--panel);
   color: var(--ink);
   overflow-y: auto;
 }
 .design-review-dialog::backdrop {
-  background: #101018bb;
+  background: rgba(16, 18, 22, 0.65);
   backdrop-filter: blur(5px);
 }
 .design-review-dialog h2 {
@@ -299,7 +264,7 @@ function viewProposal() {
 }
 .design-option-title > span {
   font-size: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule);
   border-radius: 50%;
   width: 27px;
   height: 27px;
@@ -326,13 +291,14 @@ function viewProposal() {
   font-weight: 600;
 }
 .selected .design-option-title > span {
-  background: var(--accent, #c9b4e2);
-  color: #24202b;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent, var(--ground));
 }
 .design-review-footer {
   margin-top: 28px;
   padding-top: 20px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--rule);
   display: flex;
   align-items: center;
   gap: 24px;
@@ -368,8 +334,8 @@ function viewProposal() {
   box-sizing: border-box;
   padding: 12px;
   color: var(--ink);
-  background: var(--bg, #242129);
-  border: 1px solid var(--border);
+  background: var(--ground);
+  border: 1px solid var(--rule);
   border-radius: 8px;
   font: inherit;
 }
@@ -383,7 +349,7 @@ function viewProposal() {
 .design-skill-choice {
   margin: 24px 0;
   padding: 16px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule);
   border-radius: 8px;
 }
 .design-skill-choice legend {

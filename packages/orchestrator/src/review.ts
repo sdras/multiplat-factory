@@ -160,9 +160,9 @@ export class ProjectReview {
   }
   budget(id: string, budgetUsd: number) {
     const run = this.run(id)
-    if (budgetUsd <= run.costUsd || budgetUsd > 100 || !Number.isFinite(budgetUsd))
+    if (budgetUsd <= run.costUsd || budgetUsd > 500 || !Number.isFinite(budgetUsd))
       throw new ReviewError(
-        'Choose a total budget above the amount already spent and no more than $100.',
+        'Choose a total budget above the amount already spent and no more than $500.',
         400,
       )
     const updated = { ...run, options: { ...run.options, budgetUsd }, updatedAt: nowIso() }

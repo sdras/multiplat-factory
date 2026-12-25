@@ -33,6 +33,11 @@ export interface AppDeps {
 
 const Answer = z.object({ choice: z.string().min(1), note: z.string().optional() })
 const Instruct = z.object({ text: z.string().min(1) })
+const ResumeBody = z.object({ budgetUsd: z.number().positive().max(500).optional() })
+const BudgetBody = z.object({
+  budgetUsd: z.number().positive().max(500),
+  resume: z.boolean().optional(),
+})
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono()
@@ -178,10 +183,18 @@ export function createApp(deps: AppDeps): Hono {
     api.post(`/runs/:id/${action}`, async (c) => {
       const id = c.req.param('id')
       if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
+      let budgetUsd: number | undefined
+      if (action === 'resume') {
+        const raw = await c.req.json().catch(() => ({}))
+        const parsed = ResumeBody.safeParse(raw ?? {})
+        if (!parsed.success)
+          return c.json({ error: 'budget must be greater than $0 and at most $500' }, 400)
+        budgetUsd = parsed.data.budgetUsd
+      }
       try {
         if (action === 'pause') deps.orchestrator.pause(id)
         else if (action === 'cancel') deps.orchestrator.cancel(id)
-        else runBackground(id, 'resume failed', deps.orchestrator.resume(id))
+        else runBackground(id, 'resume failed', deps.orchestrator.resume(id, { budgetUsd }))
         return c.json({ ok: true, run: deps.store.getRun(id) })
       } catch (err) {
         return c.json({ error: (err as Error).message }, 409)
@@ -190,6 +203,23 @@ export function createApp(deps: AppDeps): Hono {
   control('pause')
   control('resume')
   control('cancel')
+
+  api.post('/runs/:id/budget', async (c) => {
+    const id = c.req.param('id')
+    if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
+    const parsed = BudgetBody.safeParse(await c.req.json().catch(() => ({})))
+    if (!parsed.success)
+      return c.json({ error: 'budget must be greater than $0 and at most $500' }, 400)
+    try {
+      const run = deps.orchestrator.setBudget(id, parsed.data.budgetUsd)
+      if (parsed.data.resume && run.status === 'paused') {
+        runBackground(id, 'resume failed', deps.orchestrator.resume(id))
+      }
+      return c.json({ ok: true, run: deps.store.getRun(id) })
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400)
+    }
+  })
 
   api.post('/runs/:id/stages/:sid/answer', async (c) => {
     const id = c.req.param('id')

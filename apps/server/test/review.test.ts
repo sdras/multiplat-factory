@@ -229,7 +229,9 @@ describe('review budget and capability boundaries', () => {
     expect((await f.post('budget', { budgetUsd: 40 })).status).toBe(200)
     expect(f.store.getRun(f.run.id)?.options.budgetUsd).toBe(40)
     expect(f.store.getRun(f.run.id)?.status).toBe(before)
-    expect((await f.post('budget', { budgetUsd: 101 })).status).toBe(400)
+    expect((await f.post('budget', { budgetUsd: 150 })).status).toBe(200)
+    expect(f.store.getRun(f.run.id)?.options.budgetUsd).toBe(150)
+    expect((await f.post('budget', { budgetUsd: 501 })).status).toBe(400)
     expect(
       (await f.post('checklist', { target: 'web', item: 'invented', checked: true })).status,
     ).toBe(400)

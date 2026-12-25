@@ -1,9 +1,43 @@
 <script setup lang="ts">
 import type { RunView } from '@mpf/core/reducer'
 import type { Stage } from '@mpf/core/schemas'
-const props = defineProps<{ view: RunView; connected: boolean; elapsed: string }>()
-const emit = defineEmits<{ action: [path: string] }>()
+const props = defineProps<{
+  view: RunView
+  connected: boolean
+  elapsed: string
+  acting?: boolean
+}>()
+const emit = defineEmits<{
+  action: [path: string]
+  openTechnical: []
+  topup: [payload: { budgetUsd: number; resume: boolean }]
+}>()
 const run = computed(() => props.view.run!)
+const isTerminal = computed(() => TERMINAL_RUN.has(run.value.status))
+const atBudgetCap = computed(
+  () => run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd,
+)
+const suggestedCap = computed(() => {
+  const base = Math.max(run.value.options.budgetUsd, run.value.costUsd)
+  const next = atBudgetCap.value ? Math.ceil(base + 20) : Math.ceil(base)
+  return Math.min(500, Math.max(1, next))
+})
+const nextBudget = ref(suggestedCap.value)
+watch(suggestedCap, (val) => {
+  nextBudget.value = val
+})
+const canTopUp = computed(
+  () =>
+    !props.acting &&
+    Number.isFinite(nextBudget.value) &&
+    nextBudget.value > run.value.costUsd &&
+    nextBudget.value <= 500 &&
+    (nextBudget.value !== run.value.options.budgetUsd || run.value.status === 'paused'),
+)
+function submitTopUp() {
+  if (!canTopUp.value) return
+  emit('topup', { budgetUsd: nextBudget.value, resume: run.value.status === 'paused' })
+}
 const done = computed(
   () => props.view.stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length,
 )
@@ -103,9 +137,21 @@ const statusDescription = computed(
       />
     </div>
     <div class="row">
-      <button v-if="run.status === 'running'" class="btn" @click="emit('action', '/pause')">
+      <button
+        v-if="run.status === 'running'"
+        class="btn"
+        type="button"
+        :disabled="acting"
+        @click="emit('action', '/pause')"
+      >
         <UiIcon name="pause" />Pause</button
-      ><button v-if="run.status === 'paused'" class="btn" @click="emit('action', '/resume')">
+      ><button
+        v-if="run.status === 'paused'"
+        class="btn"
+        type="button"
+        :disabled="acting"
+        @click="emit('action', '/resume')"
+      >
         <UiIcon name="play" />Resume</button
       ><NuxtLink :to="`/runs/${run.id}/tests`" class="btn">Tests &amp; previews</NuxtLink
       ><NuxtLink :to="`/runs/${run.id}/release`" class="btn primary"
@@ -113,6 +159,7 @@ const statusDescription = computed(
       /></NuxtLink>
     </div>
   </div>
+  <slot name="banners" />
   <div class="board-columns board-build-summary">
     <section class="board-card">
       <div class="board-toolbar">
@@ -169,7 +216,33 @@ const statusDescription = computed(
           <span class="hint">of {{ money(run.options.budgetUsd, 0) }}</span>
         </h2>
         <progress :value="run.costUsd" :max="run.options.budgetUsd" aria-label="Run budget used" />
-        <p class="hint">Work stops at your run limit. You can raise it when the run pauses.</p>
+        <p class="hint">
+          {{
+            atBudgetCap
+              ? 'Paused at your spending limit. Raise the limit below to resume.'
+              : 'Work stops at your run limit. Raise the limit up to $500 at any time.'
+          }}
+        </p>
+        <form v-if="!isTerminal" class="board-budget-form" @submit.prevent="submitTopUp">
+          <label :for="`board-topup-${run.id}`" class="sr-only">New spending limit (USD)</label>
+          <input
+            :id="`board-topup-${run.id}`"
+            v-model.number="nextBudget"
+            type="number"
+            :min="Math.max(1, Math.ceil(run.costUsd * 100 + 1) / 100)"
+            max="500"
+            step="1"
+            :disabled="acting"
+          />
+          <button
+            type="submit"
+            class="btn"
+            :class="{ primary: run.status === 'paused' }"
+            :disabled="!canTopUp"
+          >
+            {{ run.status === 'paused' ? 'Raise & resume' : 'Update cap' }}
+          </button>
+        </form>
         <div class="board-toolbar small">
           <span>Elapsed</span><span>{{ elapsed }}</span>
         </div>
@@ -184,7 +257,9 @@ const statusDescription = computed(
           </li>
         </ol>
         <p v-else class="hint">Nothing recorded for this run yet.</p>
-        <a href="#run-technical" class="inline small">Open the technical log</a>
+        <button type="button" class="inline small board-link-btn" @click="emit('openTechnical')">
+          Open the technical log
+        </button>
       </section>
     </aside>
   </div>

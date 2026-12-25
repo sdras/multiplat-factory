@@ -273,7 +273,7 @@ const parity = computed(() => {
               v-if="shot(s)"
               :src="contentUrl(shot(s)!)"
               :alt="`${s} on source`"
-              style="width: 100%; border: 1px solid var(--border); border-radius: 6px"
+              style="width: 100%; border: 1px solid var(--rule); border-radius: 6px"
             />
             <p v-else class="muted">—</p>
           </figure>
@@ -292,7 +292,7 @@ const parity = computed(() => {
               v-if="shot(s, t)"
               :src="contentUrl(shot(s, t)!)"
               :alt="`${s} on ${t}`"
-              style="width: 100%; border: 1px solid var(--border); border-radius: 6px"
+              style="width: 100%; border: 1px solid var(--rule); border-radius: 6px"
             />
             <p v-else class="muted">—</p>
           </figure>

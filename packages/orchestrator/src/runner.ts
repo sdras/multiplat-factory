@@ -222,8 +222,28 @@ export class Orchestrator {
     live.wake?.()
   }
 
-  resume(runId: string): Promise<void> {
+  /** Raise a run's spending cap (up to $500) and emit the control + status events. */
+  setBudget(runId: string, budgetUsd: number): Run {
     const run = this.mustRun(runId)
+    if (!Number.isFinite(budgetUsd) || budgetUsd <= run.costUsd || budgetUsd > 500) {
+      throw new Error(
+        `budget must be above the amount already spent ($${run.costUsd.toFixed(2)}) and at most $500`,
+      )
+    }
+    const updated: Run = {
+      ...run,
+      options: { ...run.options, budgetUsd },
+      updatedAt: nowIso(),
+    }
+    this.opts.store.updateRun(updated)
+    this.emit(runId, undefined, { type: 'control', action: 'topup', payload: { budgetUsd } })
+    this.emit(runId, undefined, { type: 'run.status', run: updated })
+    return updated
+  }
+
+  resume(runId: string, opts?: { budgetUsd?: number }): Promise<void> {
+    const run =
+      opts?.budgetUsd !== undefined ? this.setBudget(runId, opts.budgetUsd) : this.mustRun(runId)
     if (run.status !== 'paused') return this.start(runId)
     const at = nowIso()
     for (const s of this.opts.store.listStages(runId)) {

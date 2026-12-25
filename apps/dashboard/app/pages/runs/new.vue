@@ -142,8 +142,8 @@ const disabled = (t: Target) => !form.fake && !!doctor.value && !available.value
 async function submit() {
   error.value = undefined
   if (prefilling.value || prefillError.value || busy.value) return
-  if (!Number.isFinite(form.budgetUsd) || form.budgetUsd <= 0 || form.budgetUsd > 100)
-    return (error.value = 'Choose a budget greater than $0 and up to $100.')
+  if (!Number.isFinite(form.budgetUsd) || form.budgetUsd <= 0 || form.budgetUsd > 500)
+    return (error.value = 'Choose a budget greater than $0 and up to $500.')
   if (!form.locator.trim() && !form.fake) return (error.value = 'Enter a source path or git URL.')
   if (!chosen.value.length) return (error.value = 'Pick at least one target.')
   busy.value = true
@@ -251,11 +251,11 @@ async function submit() {
             v-model.number="form.budgetUsd"
             type="number"
             min="1"
-            max="100"
+            max="500"
             step="0.01"
             required
           />
-          <p class="hint">The factory stops work at this cap. You can spend up to $100 per run.</p>
+          <p class="hint">The factory stops work at this cap. You can spend up to $500 per run.</p>
           <details class="board-details">
             <summary>Daily limits &amp; token limits</summary>
             <p class="hint">
@@ -468,19 +468,33 @@ async function submit() {
                 >{{ money(form.budgetUsd, 0) }}</span
               ></label
             >
-            <input
-              id="budget"
-              v-model.number="form.budgetUsd"
-              type="range"
-              min="1"
-              max="100"
-              step="1"
-            />
+            <div class="row" style="gap: 10px; flex-wrap: nowrap">
+              <input
+                id="budget"
+                v-model.number="form.budgetUsd"
+                type="range"
+                min="1"
+                max="500"
+                step="1"
+                style="flex: 1"
+              />
+              <label for="budget-number" class="sr-only">Budget cap in USD</label>
+              <input
+                id="budget-number"
+                v-model.number="form.budgetUsd"
+                type="number"
+                min="1"
+                max="500"
+                step="1"
+                class="mono"
+                style="width: 88px"
+              />
+            </div>
             <div
               class="mono small muted"
               style="display: flex; justify-content: space-between; margin-top: -6px"
             >
-              <span>$1</span><span>$25</span><span>$50</span><span>$75</span><span>$100</span>
+              <span>$1</span><span>$100</span><span>$250</span><span>$500</span>
             </div>
             <p class="hint">
               The run stops cleanly at the cap and reports budget exhaustion instead of retrying.

@@ -173,7 +173,7 @@ netlify deploy --dir=dist --no-build</code></pre>
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 1rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--rule);
   border-radius: 8px;
   font-size: 0.8rem;
 }

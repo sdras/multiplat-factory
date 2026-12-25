@@ -605,6 +605,9 @@
 .release-board .callout.bad {
   border-color: color-mix(in srgb, var(--bad) 55%, var(--rule));
 }
+.release-board .callout.good {
+  border-color: color-mix(in srgb, var(--good) 50%, var(--rule));
+}
 .release-board .callout .head {
   font-family: var(--font-ui);
   text-transform: none;
@@ -614,6 +617,31 @@
 }
 .release-board .callout.bad .head {
   color: var(--bad);
+}
+.release-board .callout.good .head {
+  color: var(--good);
+}
+.board-budget-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.board-budget-form input {
+  width: 96px;
+}
+.board-link-btn {
+  align-self: flex-start;
+  padding: 0 0 1px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+.board-link-btn:hover {
+  color: var(--accent-ink);
+  border-bottom-color: var(--accent-ink);
 }
 .release-board .page-head .title {
   font: 600 30px/1.2 var(--font-display);

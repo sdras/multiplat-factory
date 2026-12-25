@@ -324,7 +324,7 @@ export function createReviewTools(deps: ReviewToolDeps): WebMCP.ModelContextTool
     {
       runId: run,
       proposalId: str('Proposal ID from read_project or propose_revision.'),
-      budgetUsd: num('User-approved budget, greater than 0 and at most 100 USD.'),
+      budgetUsd: num('User-approved budget, greater than 0 and at most 500 USD.'),
       confirmed: bool('True when the user approved this proposal and budget.'),
     },
     ['proposalId', 'budgetUsd', 'confirmed'],

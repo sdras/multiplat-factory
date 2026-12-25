@@ -111,7 +111,7 @@ export const portCommand = defineCommand({
         )
       } else if (view.run?.status === 'paused' && view.run.costUsd >= view.run.options.budgetUsd) {
         log.warn(
-          `run paused after reaching its $${view.run.options.budgetUsd} budget cap ($${view.run.costUsd.toFixed(2)} spent)`,
+          `run paused after reaching its $${view.run.options.budgetUsd} budget cap ($${view.run.costUsd.toFixed(2)} spent); run \`mpf resume ${run.id} --budget <usd>\` to raise the cap and continue`,
         )
       }
       if (view.run?.status !== 'succeeded' && !stoppedAsAsked) process.exitCode = 1

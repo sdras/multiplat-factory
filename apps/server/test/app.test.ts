@@ -219,6 +219,50 @@ describe('server API', () => {
     expect(instructBad.status).toBe(404)
   })
 
+  it('supports raising budget up to $500 via /budget and /resume', async () => {
+    const { app, store, orchestrator } = makeApp()
+    const run = orchestrator.createRun({
+      source: { locator: './x' },
+      targets: ['web'],
+      options: {
+        fake: true,
+        coreMode: 'never',
+        budgetUsd: 30,
+        checkpoints: { planApproval: false, beforeFixLoop: false },
+      },
+    })
+    orchestrator.pause(run.id, 'budget cap reached')
+    expect(store.getRun(run.id)?.status).toBe('paused')
+
+    const tooHigh = await app.request(`/api/v1/runs/${run.id}/budget`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ budgetUsd: 501 }),
+    })
+    expect(tooHigh.status).toBe(400)
+
+    const raised = await app.request(`/api/v1/runs/${run.id}/budget`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ budgetUsd: 150 }),
+    })
+    expect(raised.status).toBe(200)
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(150)
+    expect(store.getRun(run.id)?.status).toBe('paused')
+
+    const resumed = await app.request(`/api/v1/runs/${run.id}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ budgetUsd: 200 }),
+    })
+    expect(resumed.status).toBe(200)
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(200)
+    for (let i = 0; i < 400 && store.getRun(run.id)?.status !== 'succeeded'; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+  })
+
   it('keeps daemon.json isolated from embedded daemons and rejects EADDRINUSE cleanly', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'mpf-daemon-test-'))
     const base = MpfConfig.parse({ dataDir })

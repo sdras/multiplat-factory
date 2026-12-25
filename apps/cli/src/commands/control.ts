@@ -70,12 +70,19 @@ export const statusCommand = defineCommand({
 })
 
 export const resumeCommand = defineCommand({
-  meta: { name: 'resume', description: 'Resume a paused run (also continues past a --until stop)' },
-  args: { run: { type: 'positional', description: 'Run id', required: true } },
+  meta: {
+    name: 'resume',
+    description: 'Resume a paused run (also continues past a --until stop or raises --budget)',
+  },
+  args: {
+    run: { type: 'positional', description: 'Run id', required: true },
+    budget: { type: 'string', description: 'Raise the run spending cap in USD before resuming' },
+  },
   async run({ args }) {
     await withDaemon(async ({ url, embedded }) => {
       const after = lastEventSeq(embedded, args.run)
-      await api(url, `/runs/${args.run}/resume`, { method: 'POST' })
+      const body = args.budget ? JSON.stringify({ budgetUsd: Number(args.budget) }) : undefined
+      await api(url, `/runs/${args.run}/resume`, { method: 'POST', body })
       if (!embedded) {
         log.success(`resumed ${args.run}; follow it at ${url}/runs/${args.run}`)
         return

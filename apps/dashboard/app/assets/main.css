@@ -458,6 +458,14 @@ main {
 .callout.bad .lamp {
   color: var(--bad);
 }
+.callout.good {
+  border-color: var(--good);
+  background: rgba(76, 194, 106, 0.08);
+}
+.callout.good .head,
+.callout.good .lamp {
+  color: var(--good);
+}
 
 /* Controls */
 .btn {
@@ -504,6 +512,15 @@ main {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
   color: var(--ground);
+}
+.btn.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.btn.danger:hover {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: var(--panel);
 }
 .btn.tall {
   height: 36px;

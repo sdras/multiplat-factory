@@ -1,18 +1,26 @@
-/* Review tools share the dashboard's colors in both visual styles. */
+/* Review tools share the dashboard's tokens in both visual styles and themes. */
 .project-chat {
   position: fixed;
   z-index: 30;
-  inset: 76px 0 0 auto;
+  inset: 52px 0 0 auto;
   width: 430px;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
-  background: var(--surface, #292630);
+  border-left: 1px solid var(--rule);
+  background: var(--panel);
   color: var(--ink);
-  box-shadow: -16px 0 48px #0002;
+  box-shadow: -16px 0 48px rgba(0, 0, 0, 0.14);
+}
+.release-board .project-chat {
+  inset: 0 0 0 auto;
+  z-index: 40;
 }
 .with-project-chat > main {
   width: calc(100% - 430px);
+  margin-right: 430px;
+}
+.release-board.with-project-chat > .topbar,
+.release-board.with-project-chat > .board-nav {
   margin-right: 430px;
 }
 .project-chat-head,
@@ -22,7 +30,7 @@
   align-items: center;
   gap: 16px;
   padding: 20px 22px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--rule);
 }
 .project-chat h2,
 .annotation-dialog h2 {
@@ -52,7 +60,7 @@
 .review-tabs {
   display: flex;
   padding: 0 20px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--rule);
   gap: 22px;
 }
 .review-tabs button {
@@ -65,11 +73,12 @@
 }
 .review-tabs button[aria-pressed='true'] {
   color: var(--ink);
-  border-bottom-color: #c5afe3;
+  border-bottom-color: var(--accent);
 }
 .review-tabs span {
   padding: 2px 6px;
-  background: #c5afe322;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-ink, var(--accent));
   border-radius: 5px;
   margin-left: 4px;
 }
@@ -87,13 +96,13 @@
 .review-message.user {
   border-radius: 12px;
   padding: 14px 16px;
-  background: #c5afe313;
-  border: 1px solid #c5afe31c;
+  background: color-mix(in srgb, var(--accent) 10%, var(--ground));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--rule));
   margin-left: 22px;
 }
 .review-message.system {
   color: var(--ink-2);
-  border-left: 2px solid #c5afe34d;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, var(--rule));
   padding-left: 12px;
 }
 .review-speaker {
@@ -113,8 +122,8 @@
   padding: 17px;
   margin-bottom: 20px;
   border-radius: 12px;
-  border: 1px solid #c5afe33d;
-  background: #c5afe309;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--rule));
+  background: color-mix(in srgb, var(--accent) 6%, var(--ground));
   font-size: 13px;
 }
 .review-feedback.resolved {
@@ -143,7 +152,7 @@
 .review-composer {
   flex-shrink: 0;
   padding: 16px 20px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--rule);
 }
 .project-chat textarea,
 .annotation-dialog textarea,
@@ -151,9 +160,9 @@
   width: 100%;
   resize: vertical;
   min-height: 44px;
-  background: #0002;
+  background: var(--ground);
   color: var(--ink);
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule);
   border-radius: 8px;
   padding: 12px;
   font: inherit;
@@ -174,7 +183,7 @@
 }
 .review-context-chip {
   font-size: 12px;
-  color: #ddc4f1;
+  color: var(--accent-ink, var(--accent));
 }
 .review-context-chip button {
   border: 0;
@@ -183,8 +192,9 @@
   cursor: pointer;
 }
 .review-error {
-  color: #ffb7af;
-  background: #9e39371a;
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 10%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--rule));
   border-radius: 8px;
   padding: 12px;
   margin: 12px;
@@ -202,7 +212,7 @@
 .review-direction {
   padding-bottom: 20px;
   margin-bottom: 18px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--rule);
   font-size: 13px;
 }
 .review-direction label {
@@ -220,14 +230,14 @@
   max-width: 96vw;
   max-height: 94dvh;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--rule);
   border-radius: 16px;
-  background: #26232d;
-  color: var(--ink, #f0edf4);
-  box-shadow: 0 25px 120px #0008;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 25px 120px rgba(0, 0, 0, 0.35);
 }
 .annotation-dialog::backdrop {
-  background: #09080dbb;
+  background: rgba(16, 18, 22, 0.65);
 }
 .annotation-layout {
   display: grid;
@@ -235,7 +245,7 @@
 }
 .annotation-canvas-area {
   padding: 20px;
-  background: #17151c;
+  background: var(--ground);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -248,8 +258,9 @@
   gap: 8px;
 }
 .annotation-toolbar [aria-pressed='true'] {
-  background: #c5afe3;
-  color: #26232d;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent, var(--ground));
 }
 .annotation-surface {
   position: relative;
@@ -280,7 +291,7 @@
 }
 .annotation-notes {
   padding: 24px;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--rule);
   font-size: 13px;
 }
 .annotation-notes .btn {
@@ -297,18 +308,22 @@
 }
 .project-chat :focus-visible,
 .annotation-dialog :focus-visible {
-  outline: 2px solid #d0b4ed;
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 @media (max-width: 1050px) {
-  .with-project-chat > main {
-    width: 100%;
+  .with-project-chat > main,
+  .release-board.with-project-chat > .topbar,
+  .release-board.with-project-chat > .board-nav {
+    width: auto;
     margin-right: 0;
   }
-  .project-chat {
-    inset: 76px 0 0 auto;
+  .project-chat,
+  .release-board .project-chat {
+    inset: 0 0 0 auto;
+    z-index: 60;
     width: min(430px, 100vw);
-    box-shadow: -30px 0 90px #0007;
+    box-shadow: -30px 0 90px rgba(0, 0, 0, 0.35);
   }
 }
 @media (max-width: 650px) {
@@ -317,17 +332,13 @@
   }
   .annotation-notes {
     border-left: 0;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--rule);
   }
   .annotation-dialog {
     max-height: 94dvh;
   }
   .annotation-surface img {
     max-height: 43dvh;
-  }
-  .project-chat {
-    inset: 0 0 0 auto;
-    z-index: 60;
   }
   .review-dialog-head {
     padding: 16px;

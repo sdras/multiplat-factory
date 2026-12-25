@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { STAGE_CATALOG } from '@mpf/core/stages'
-import type { Stage, TestResult } from '@mpf/core/schemas'
+import type { Stage } from '@mpf/core/schemas'
 
 definePageMeta({ key: (route) => route.path })
 
@@ -12,12 +12,43 @@ const { view, connected, error } = useRunView(id)
 const { now } = useClock(1000)
 const selected = ref<string>()
 const instruction = ref('')
-const note = ref('')
 const actionError = ref<string>()
+const acting = ref(false)
+const confirmingCancel = ref(false)
+const technicalOpen = ref(!isBoard.value)
+const technicalEl = ref<HTMLDetailsElement>()
+watch(isBoard, (board) => {
+  if (!board) technicalOpen.value = true
+})
+async function openTechnical() {
+  technicalOpen.value = true
+  await nextTick()
+  technicalEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 
 const run = computed(() => view.value.run)
 const finished = computed(() => !!run.value && TERMINAL_RUN.has(run.value.status))
 const elapsed = computed(() => (run.value ? clock(runElapsed(run.value, now.value)) : '0:00'))
+const topupBudget = ref(30)
+watch(
+  () => [run.value?.options.budgetUsd, run.value?.costUsd, run.value?.status] as const,
+  ([cap, cost, status]) => {
+    if (cap === undefined || cost === undefined) return
+    const next = status === 'paused' && cost >= cap ? Math.ceil(cost + 20) : Math.ceil(cap)
+    topupBudget.value = Math.min(500, Math.max(1, next))
+  },
+  { immediate: true },
+)
+const canTopUp = computed(
+  () =>
+    !!run.value &&
+    !finished.value &&
+    !acting.value &&
+    Number.isFinite(topupBudget.value) &&
+    topupBudget.value > run.value.costUsd &&
+    topupBudget.value <= 500 &&
+    (topupBudget.value !== run.value.options.budgetUsd || run.value.status === 'paused'),
+)
 
 /** The stage under inspection: what you clicked, else what needs you, else what is running, else the latest one. */
 const current = computed<Stage | undefined>(
@@ -43,49 +74,6 @@ const breakdown = computed(() => {
   }
   return [...sums].filter(([, v]) => v > 0).map(([label, value]) => ({ label, value }))
 })
-const pendingTitle = computed(() => {
-  const s = view.value.pending?.stageId
-    ? view.value.stages.find((x) => x.id === view.value.pending?.stageId)
-    : undefined
-  return s ? `${STAGE_CATALOG[s.kind].title}${s.target ? ` · ${s.target}` : ''}` : 'this run'
-})
-/** What happened, then what the choices do; the before-fix-loop and critic pauses both read this way. */
-const pendingLines = computed(() => reasonLines(view.value.pending?.reason ?? ''))
-const pendingAboutTests = computed(() =>
-  (view.value.pending?.reason ?? '').startsWith('Tests for '),
-)
-
-/** The source app's own suite, run by the observe stage (`test.result` with target `source`): latest per kind. */
-const ownTests = computed(() => {
-  const byKind = new Map<string, TestResult>()
-  for (const t of view.value.tests) if (t.target === 'source') byKind.set(t.kind, t)
-  return [...byKind.values()]
-    .map((t) => `${t.status} ${t.summary.passed}/${t.summary.total}`)
-    .join(' · ')
-})
-/** Findings the operator accepted at the critic's escalation, recorded on the critique stage's result. */
-const acceptedDeviations = computed(() =>
-  view.value.stages
-    .filter((s) => s.kind === 'critique')
-    .map((s) => ({ target: s.target ?? '', items: deviationTexts(s.result?.acceptedDeviations) }))
-    .filter((d) => d.items.length),
-)
-function deviationTexts(list: unknown): string[] {
-  if (!Array.isArray(list)) return []
-  return list
-    .map((d) => {
-      if (typeof d === 'string') return d
-      const desc = (d as { description?: unknown } | null)?.description
-      return typeof desc === 'string' ? desc : ''
-    })
-    .filter(Boolean)
-}
-/** Flows that failed without blocking their target: a step the compiler could not express (a custom step, an unhooked check) made them partial (from the test stage's log). */
-const partialFlows = computed(() =>
-  Object.entries(view.value.partialFlows)
-    .filter(([, ids]) => ids.length)
-    .map(([target, ids]) => ({ target, ids })),
-)
 
 const canPause = computed(() => run.value?.status === 'running')
 const canResume = computed(() => run.value?.status === 'paused')
@@ -100,41 +88,50 @@ const steerable = computed(
   () => !!current.value && ['running', 'queued', 'pending'].includes(current.value.status),
 )
 
-async function act(path: string, body?: unknown) {
+watch(canCancel, (ok) => {
+  if (!ok) confirmingCancel.value = false
+})
+
+async function act(path: string, body?: unknown): Promise<boolean> {
+  if (acting.value) return false
   actionError.value = undefined
+  acting.value = true
   try {
     await api.post(`/runs/${id}${path}`, body)
+    return true
   } catch (e) {
     actionError.value = (e as Error).message
+    return false
+  } finally {
+    acting.value = false
   }
 }
-async function answer(choice: string) {
+async function answer(payload: { choice: string; note?: string }) {
   if (!view.value.pending?.stageId) return
-  await act(`/stages/${view.value.pending.stageId}/answer`, {
-    choice,
-    note: note.value || undefined,
-  })
-  note.value = ''
+  await act(`/stages/${view.value.pending.stageId}/answer`, payload)
 }
 async function sendInstruction() {
   if (!current.value || !instruction.value.trim()) return
-  await act(`/stages/${current.value.id}/instruct`, { text: instruction.value.trim() })
-  instruction.value = ''
+  const ok = await act(`/stages/${current.value.id}/instruct`, { text: instruction.value.trim() })
+  if (ok) instruction.value = ''
+}
+async function topup(payload: { budgetUsd: number; resume: boolean }) {
+  await act('/budget', payload)
+}
+async function cancelRun() {
+  if (!confirmingCancel.value) {
+    confirmingCancel.value = true
+    return
+  }
+  confirmingCancel.value = false
+  await act('/cancel')
 }
 const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/content`
-/** The report may run more than once (fix loops rerun it); show the latest PORT.md per target. */
-const readmes = computed(() => [
-  ...new Map(
-    view.value.artifacts
-      .filter((a) => a.kind === 'port-readme')
-      .map((a) => [String(a.meta.target ?? ''), a]),
-  ).values(),
-])
 </script>
 
 <template>
   <div>
-    <div v-if="error" class="callout bad" style="margin-bottom: 16px">
+    <div v-if="error" class="callout bad" role="alert" style="margin-bottom: 16px">
       <span class="lamp" />
       <div>
         <div class="head">Cannot load this run</div>
@@ -148,8 +145,22 @@ const readmes = computed(() => [
         :view="view"
         :connected="connected"
         :elapsed="elapsed"
+        :acting="acting"
         @action="act($event)"
-      />
+        @open-technical="openTechnical"
+        @topup="topup"
+      >
+        <template #banners>
+          <RunBanners
+            :id="id"
+            :view="view"
+            :acting="acting"
+            :action-error="actionError"
+            @answer="answer"
+            @dismiss-error="actionError = undefined"
+          />
+        </template>
+      </BoardRunOverview>
       <section v-if="!isBoard" class="run-head">
         <div class="row" style="gap: 12px; align-items: baseline">
           <span class="lbl muted" style="font-size: 13px">Run</span>
@@ -182,6 +193,7 @@ const readmes = computed(() => [
           <NuxtLink :to="`/runs/${id}/tests`" class="inline small">Tests &amp; screens</NuxtLink>
           <NuxtLink :to="`/runs/${id}/critic`" class="inline small">Critic</NuxtLink>
           <NuxtLink :to="`/runs/${id}/core`" class="inline small">Core</NuxtLink>
+          <NuxtLink :to="`/runs/${id}/release`" class="inline small">Release</NuxtLink>
         </div>
         <div class="row" style="gap: 8px; align-items: baseline">
           <span class="lbl muted" style="font-size: 12px">{{ finished ? 'Took' : 'Elapsed' }}</span>
@@ -192,104 +204,54 @@ const readmes = computed(() => [
           :label="connected ? 'stream live' : 'reconnecting'"
         />
         <div class="row" style="gap: 8px">
-          <button class="btn" type="button" :disabled="!canPause" @click="act('/pause')">
+          <button class="btn" type="button" :disabled="!canPause || acting" @click="act('/pause')">
             <UiIcon name="pause" />Pause
           </button>
-          <button class="btn" type="button" :disabled="!canResume" @click="act('/resume')">
+          <button
+            class="btn"
+            type="button"
+            :disabled="!canResume || acting"
+            @click="act('/resume')"
+          >
             <UiIcon name="play" />Resume
           </button>
-          <button class="btn" type="button" :disabled="!canCancel" @click="act('/cancel')">
+          <template v-if="confirmingCancel">
+            <button class="btn danger" type="button" :disabled="acting" @click="cancelRun">
+              Confirm cancel
+            </button>
+            <button class="btn" type="button" :disabled="acting" @click="confirmingCancel = false">
+              Keep
+            </button>
+          </template>
+          <button
+            v-else
+            class="btn"
+            type="button"
+            :disabled="!canCancel || acting"
+            @click="cancelRun"
+          >
             <UiIcon name="x" />Cancel
           </button>
         </div>
       </section>
 
-      <section v-if="view.pending" class="callout tall" style="margin-bottom: 16px">
-        <span class="lamp live" />
-        <div class="stack body-col">
-          <span class="head">Decision needed · {{ pendingTitle }}</span>
-          <span class="body reason">{{ pendingLines[0] }}</span>
-          <span v-if="pendingLines[1]" class="body reason dim">{{ pendingLines[1] }}</span>
-          <NuxtLink v-if="pendingAboutTests" :to="`/runs/${id}/tests`" class="inline small"
-            >Failing cases</NuxtLink
-          >
-        </div>
-        <div class="row actions">
-          <label for="note" class="sr-only">Optional note for the worker</label>
-          <input
-            id="note"
-            v-model="note"
-            type="text"
-            placeholder="Optional note for the worker"
-            style="width: 300px"
-          />
-          <button
-            v-for="(c, i) in view.pending.choices"
-            :key="c.id"
-            type="button"
-            class="btn"
-            :class="{ primary: i === 0 }"
-            @click="answer(c.id)"
-          >
-            {{ c.label }}
-          </button>
-        </div>
-      </section>
+      <RunBanners
+        v-if="!isBoard"
+        :id="id"
+        :view="view"
+        :acting="acting"
+        :action-error="actionError"
+        @answer="answer"
+        @dismiss-error="actionError = undefined"
+      />
 
-      <section v-if="run.summary" class="callout tall" style="margin-bottom: 16px">
-        <span class="lamp" />
-        <div class="stack body-col">
-          <span class="head">Result</span>
-          <span class="body">{{ run.summary }}</span>
-          <span v-if="ownTests" class="body small">
-            <span class="muted">source · own tests: </span><span class="mono">{{ ownTests }}</span>
-          </span>
-          <div v-for="p in partialFlows" :key="p.target" class="small dim">
-            <span class="lbl muted" style="font-size: 12px">{{ p.target }}</span>
-            · {{ p.ids.length }} failing {{ p.ids.length === 1 ? 'flow' : 'flows' }} did not block
-            the target (a step the compiler could not express):
-            <code v-for="b in p.ids" :key="b" class="flow-id">{{ b }}</code>
-          </div>
-          <div v-for="d in acceptedDeviations" :key="d.target" class="stack small" style="gap: 2px">
-            <span>
-              <span class="lbl muted" style="font-size: 12px">{{ d.target }}</span>
-              <span class="dim">
-                · {{ d.items.length }} finding{{ d.items.length === 1 ? '' : 's' }} accepted as
-                deviations</span
-              >
-            </span>
-            <ul class="list dim deviations">
-              <li v-for="(text, i) in d.items" :key="i">{{ text }}</li>
-            </ul>
-          </div>
-        </div>
-        <div v-if="readmes.length" class="row actions">
-          <a
-            v-for="a in readmes"
-            :key="a.id"
-            :href="artifactUrl(a.id)"
-            target="_blank"
-            rel="noopener"
-            class="btn"
-            >PORT.md · {{ a.meta.target }}</a
-          >
-        </div>
-      </section>
-
-      <div v-if="actionError" class="callout bad" style="margin-bottom: 16px">
-        <span class="lamp" />
-        <div class="body">{{ actionError }}</div>
-        <button
-          class="btn tiny"
-          type="button"
-          style="margin-left: auto"
-          @click="actionError = undefined"
-        >
-          Dismiss
-        </button>
-      </div>
-
-      <details id="run-technical" class="run-technical" :open="!isBoard">
+      <details
+        id="run-technical"
+        ref="technicalEl"
+        class="run-technical"
+        :open="technicalOpen"
+        @toggle="technicalOpen = ($event.target as HTMLDetailsElement).open"
+      >
         <summary v-if="isBoard">Technical details, live logs &amp; controls</summary>
         <div v-if="isBoard" class="board-toolbar">
           <div class="row">
@@ -306,7 +268,30 @@ const readmes = computed(() => [
               >{{ label }}</NuxtLink
             >
           </div>
-          <button class="btn" :disabled="!canCancel" @click="act('/cancel')">Cancel run</button>
+          <div class="row">
+            <template v-if="confirmingCancel">
+              <button class="btn danger" type="button" :disabled="acting" @click="cancelRun">
+                Confirm cancel run
+              </button>
+              <button
+                class="btn"
+                type="button"
+                :disabled="acting"
+                @click="confirmingCancel = false"
+              >
+                Keep running
+              </button>
+            </template>
+            <button
+              v-else
+              class="btn"
+              type="button"
+              :disabled="!canCancel || acting"
+              @click="cancelRun"
+            >
+              Cancel run
+            </button>
+          </div>
         </div>
         <section style="margin-bottom: 16px">
           <PanelTitle
@@ -396,6 +381,32 @@ const readmes = computed(() => [
 
             <div class="pane">
               <BudgetTape :cost="run.costUsd" :cap="run.options.budgetUsd" :breakdown="breakdown" />
+              <form
+                v-if="!finished"
+                class="row"
+                style="gap: 8px; margin-top: 8px; flex-wrap: nowrap"
+                @submit.prevent="topup({ budgetUsd: topupBudget, resume: run.status === 'paused' })"
+              >
+                <label :for="`deck-topup-${run.id}`" class="sr-only">New budget cap (USD)</label>
+                <input
+                  :id="`deck-topup-${run.id}`"
+                  v-model.number="topupBudget"
+                  type="number"
+                  :min="Math.max(1, Math.ceil(run.costUsd * 100 + 1) / 100)"
+                  max="500"
+                  step="1"
+                  :disabled="acting"
+                  style="width: 96px"
+                />
+                <button
+                  type="submit"
+                  class="btn"
+                  :class="{ primary: run.status === 'paused' }"
+                  :disabled="!canTopUp"
+                >
+                  {{ run.status === 'paused' ? 'Raise cap & resume' : 'Update cap' }}
+                </button>
+              </form>
             </div>
 
             <div class="pane">

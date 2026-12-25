@@ -5,13 +5,19 @@ const { open, state, error, context, draft, sending } = review
 const api = useApi()
 const agentActivity = useState('webmcp-activity', () => '')
 const tab = useState<'chat' | 'feedback'>('review-tab', () => 'chat')
-const budget = ref(15)
+const proposalBudgets = reactive<Record<string, number>>({})
+const proposalBudget = (id: string) => proposalBudgets[id] ?? 15
+const setProposalBudget = (id: string, value: number) => {
+  proposalBudgets[id] = value
+}
 const chatBudget = ref(30)
+const budgetNotice = ref('')
 watch(
   () => state.value?.run.options.budgetUsd,
   (value) => {
     if (value) chatBudget.value = value
   },
+  { immediate: true },
 )
 const applying = ref('')
 const composer = ref<HTMLTextAreaElement>()
@@ -42,6 +48,7 @@ watch(
     direction.value = value?.value ?? 'adapt'
     directionNotes.value = value?.notes ?? ''
   },
+  { immediate: true },
 )
 watch(open, async (value) => {
   if (value) {
@@ -64,7 +71,7 @@ async function apply(id: string) {
   try {
     const result = await review.action<{ runId: string }>(`proposals/${id}/apply`, {
       confirmed: true,
-      budgetUsd: budget.value,
+      budgetUsd: proposalBudget(id),
     })
     await navigateTo(`/runs/${result.runId}`)
   } catch {
@@ -119,8 +126,10 @@ async function resolve(entry: Extract<ReviewEntry, { kind: 'feedback' }>) {
   }
 }
 async function saveBudget() {
+  budgetNotice.value = ''
   try {
     await review.action('budget', { budgetUsd: chatBudget.value })
+    budgetNotice.value = `Budget updated to ${money(chatBudget.value, 0)}.`
   } catch {
     /* shared error */
   }
@@ -265,16 +274,23 @@ async function saveDirection() {
                 <span
                   >$
                   <input
-                    v-model.number="budget"
+                    :value="proposalBudget(entry.id)"
                     type="number"
                     min="0.1"
-                    max="100"
-                    step="0.1" /></span
+                    max="500"
+                    step="0.1"
+                    @input="
+                      setProposalBudget(entry.id, Number(($event.target as HTMLInputElement).value))
+                    " /></span
               ></label>
               <div class="row">
                 <button
                   class="btn primary"
-                  :disabled="!!applying || sending || !(budget > 0 && budget <= 100)"
+                  :disabled="
+                    !!applying ||
+                    sending ||
+                    !(proposalBudget(entry.id) > 0 && proposalBudget(entry.id) <= 500)
+                  "
                   @click="apply(entry.id)"
                 >
                   {{ applying === entry.id ? 'Starting…' : 'Apply changes' }}</button
@@ -324,8 +340,9 @@ async function saveDirection() {
             </p>
             <label class="review-budget"
               >Total budget
-              <input v-model.number="chatBudget" type="number" min="1" max="100" /></label
+              <input v-model.number="chatBudget" type="number" min="1" max="500" /></label
             ><button class="btn" type="button" @click="saveBudget">Update budget</button>
+            <p v-if="budgetNotice" role="status" class="small">{{ budgetNotice }}</p>
           </details>
           <button
             class="btn primary"

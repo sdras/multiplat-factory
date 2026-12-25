@@ -122,7 +122,7 @@ export function reviewRoutes(deps: ReviewDeps) {
   })
   api.post('/runs/:id/review/proposals/:pid/apply', async (c) => {
     const { budgetUsd, confirmed } = z
-      .object({ budgetUsd: z.number().positive().max(100), confirmed: z.literal(true) })
+      .object({ budgetUsd: z.number().positive().max(500), confirmed: z.literal(true) })
       .parse(await c.req.json())
     if (!confirmed)
       return c.json({ error: 'Review the proposal and its budget before applying.' }, 400)
@@ -133,7 +133,7 @@ export function reviewRoutes(deps: ReviewDeps) {
   )
   api.post('/runs/:id/review/budget', async (c) => {
     const { budgetUsd } = z
-      .object({ budgetUsd: z.number().positive().max(100) })
+      .object({ budgetUsd: z.number().positive().max(500) })
       .parse(await c.req.json())
     return c.json(review.budget(c.req.param('id'), budgetUsd))
   })
