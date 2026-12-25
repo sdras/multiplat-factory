@@ -292,6 +292,8 @@ export class Orchestrator {
   }
 
   instruct(runId: string, stageId: string, text: string): void {
+    this.mustRun(runId)
+    if (!this.opts.store.getStage(runId, stageId)) throw new Error(`stage ${stageId} not found`)
     const live = this.ensureLive(runId)
     const list = live.instructions.get(stageId) ?? []
     list.push(text)
@@ -301,7 +303,9 @@ export class Orchestrator {
 
   /** Re-run one stage and everything downstream of it. */
   rerun(runId: string, stageId: string): Promise<void> {
+    this.mustRun(runId)
     const stages = this.opts.store.listStages(runId)
+    if (!stages.some((s) => s.id === stageId)) throw new Error(`stage ${stageId} not found`)
     const downstream = new Set<string>([stageId])
     let grew = true
     while (grew) {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { Verdict } from '@mpf/core/schemas'
 
+definePageMeta({ key: (route) => route.path })
+
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()

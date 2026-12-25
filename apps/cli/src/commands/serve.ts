@@ -1,5 +1,5 @@
 import { defineCommand } from 'citty'
-import { startDaemon, defaultDashboardDir } from '@mpf/server'
+import { daemonAlive, defaultDashboardDir, readDaemonInfo, startDaemon } from '@mpf/server'
 import { config, log } from './shared.ts'
 import { cliVersion } from '../version.ts'
 
@@ -13,13 +13,31 @@ export const serveCommand = defineCommand({
     const cfg = await config()
     if (args.port) cfg.server.port = Number(args.port)
     if (args.host) cfg.server.host = args.host
-    const daemon = await startDaemon({ config: cfg, version: cliVersion() })
+    let daemon
+    try {
+      daemon = await startDaemon({ config: cfg, version: cliVersion() })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'EADDRINUSE') {
+        const existing = readDaemonInfo(cfg.dataDir)
+        const alive = await daemonAlive(existing)
+        const target = `http://${cfg.server.host}:${cfg.server.port}`
+        log.error(
+          alive && existing
+            ? `port ${cfg.server.port} is already in use (daemon running at ${existing.url}, pid ${existing.pid})`
+            : `port ${cfg.server.port} is already in use at ${target}; pass --port to use another port`,
+        )
+        process.exitCode = 1
+        return
+      }
+      throw err
+    }
     const dash = defaultDashboardDir()
     log.success(`daemon listening at ${daemon.url}`)
     if (dash) log.info(`dashboard: ${daemon.url}`)
     else
       log.info(
-        'dashboard not built here; `pnpm dev` serves it with hot reload on http://127.0.0.1:4311',
+        'dashboard not built here; `pnpm dev` serves it with hot reload on http://localhost:4311',
       )
     const stop = async () => {
       log.info('stopping…')

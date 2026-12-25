@@ -584,4 +584,20 @@ describe('optional Impeccable skill', () => {
       expect.objectContaining({ impeccable: true }),
     )
   })
+  it('reflects unchecked release checklist items in /review/context', async () => {
+    const f = fixture()
+    expect(
+      (await f.post('checklist', { target: 'web', item: 'review', checked: true })).status,
+    ).toBe(200)
+    expect(
+      (await f.post('checklist', { target: 'web', item: 'review', checked: false })).status,
+    ).toBe(200)
+    const ctx = (await (await f.app.request(`/api/v1/runs/${f.run.id}/review/context`)).json()) as {
+      checklist: { target: string; steps: { id: string; checked: boolean }[] }[]
+    }
+    const reviewStep = ctx.checklist
+      .find((c) => c.target === 'web')
+      ?.steps.find((s) => s.id === 'review')
+    expect(reviewStep?.checked).toBe(false)
+  })
 })

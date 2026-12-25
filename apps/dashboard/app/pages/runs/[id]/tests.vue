@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { Artifact } from '@mpf/core/schemas'
 
+definePageMeta({ key: (route) => route.path })
+
 const annotating = ref<Artifact>()
 const review = useProjectReview()
 const { isBoard } = useDashboardStyle()

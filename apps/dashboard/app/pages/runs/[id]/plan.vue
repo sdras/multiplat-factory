@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { Artifact, PortPlan, Run, Stage } from '@mpf/core/schemas'
 
+definePageMeta({ key: (route) => route.path })
+
 const review = useProjectReview()
 const route = useRoute()
 const id = String(route.params.id)
@@ -18,8 +20,11 @@ async function load() {
     run.value = snap.run
     planStage.value = snap.stages.find((s) => s.id === 'plan')
     const a = [...snap.artifacts].reverse().find((x) => x.kind === 'portplan')
-    if (a)
-      plan.value = await (await fetch(`${api.base}/runs/${id}/artifacts/${a.id}/content`)).json()
+    if (a) {
+      const res = await fetch(`${api.base}/runs/${id}/artifacts/${a.id}/content`)
+      if (!res.ok) throw new Error(`Could not load port plan (${res.status})`)
+      plan.value = await res.json()
+    }
   } catch (e) {
     error.value = (e as Error).message
   }

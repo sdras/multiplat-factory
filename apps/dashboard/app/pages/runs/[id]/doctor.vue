@@ -1,4 +1,5 @@
 <script setup lang="ts">
+definePageMeta({ key: (route) => route.path })
 const route = useRoute()
 const base = computed(() => `/runs/${String(route.params.id)}`)
 const returnTo = computed(() => {

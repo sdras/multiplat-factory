@@ -1,7 +1,8 @@
 import { reviewRoutes } from './review.ts'
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { sep } from 'node:path'
 import { join } from 'pathe'
 import { serveStatic } from '@hono/node-server/serve-static'
 import {
@@ -37,6 +38,36 @@ export function createApp(deps: AppDeps): Hono {
   const app = new Hono()
   const api = new Hono()
 
+  const runBackground = (runId: string, label: string, work: Promise<void>) => {
+    void work.catch((err) => {
+      deps.bus.emit(runId, undefined, {
+        type: 'log',
+        level: 'error',
+        message: `${label}: ${(err as Error).message}`,
+      })
+    })
+  }
+
+  api.use('*', async (c, next) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
+      const origin = c.req.header('origin')
+      const host = c.req.header('host') ?? new URL(c.req.url).host
+      if (origin) {
+        let originHost: string
+        try {
+          originHost = new URL(origin).host
+        } catch {
+          return c.json({ error: 'Invalid request origin.' }, 403)
+        }
+        if (originHost !== host)
+          return c.json({ error: 'Use the dashboard on this server to make changes.' }, 403)
+      }
+      if (!c.req.header('content-type')?.includes('application/json'))
+        return c.json({ error: 'Send JSON input.' }, 415)
+    }
+    await next()
+  })
+
   let doctorCache: { at: number; report: ToolchainReport } | undefined
   const doctor = async (force = false) => {
     if (!force && doctorCache && Date.now() - doctorCache.at < 60_000) return doctorCache.report
@@ -62,7 +93,15 @@ export function createApp(deps: AppDeps): Hono {
     if (!artifact) return c.json({ error: 'artifact not found' }, 404)
     const abs = join(run.runDir, artifact.relPath)
     if (!existsSync(abs)) return c.json({ error: 'artifact file missing on disk' }, 410)
-    return c.body(readFileSync(abs), 200, {
+    const realRunDir = realpathSync(run.runDir)
+    const realAbs = realpathSync(abs)
+    if (realAbs !== realRunDir && !realAbs.startsWith(`${realRunDir}${sep}`)) {
+      return c.json({ error: 'artifact path escapes run directory' }, 403)
+    }
+    if (statSync(realAbs).isDirectory()) {
+      return c.json({ error: 'artifact is a directory', path: abs }, 400)
+    }
+    return c.body(readFileSync(realAbs), 200, {
       'content-type': artifact.mime,
       'cache-control': 'private, max-age=60',
     })
@@ -89,13 +128,7 @@ export function createApp(deps: AppDeps): Hono {
       )
     }
     const run = deps.orchestrator.createRun(parsed.data)
-    void deps.orchestrator.start(run.id).catch((err) => {
-      deps.bus.emit(run.id, undefined, {
-        type: 'log',
-        level: 'error',
-        message: `scheduler crashed: ${(err as Error).message}`,
-      })
-    })
+    runBackground(run.id, 'scheduler crashed', deps.orchestrator.start(run.id))
     return c.json(run, 201)
   })
 
@@ -112,8 +145,10 @@ export function createApp(deps: AppDeps): Hono {
   api.get('/runs/:id/events', (c) => {
     const id = c.req.param('id')
     if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
+    // On EventSource reconnect the browser sends Last-Event-ID while keeping ?after=-1 in the URL;
+    // prefer Last-Event-ID so reconnects resume where they left off instead of replaying from 0.
     const lastEventId = c.req.header('Last-Event-ID')
-    const after = Number(c.req.query('after') ?? lastEventId ?? -1)
+    const after = Number(lastEventId ?? c.req.query('after') ?? -1)
     return streamSSE(c, async (stream) => {
       let lastSeq = Number.isFinite(after) ? after : -1
       const send = async (e: { seq: number; type: string }) => {
@@ -146,7 +181,7 @@ export function createApp(deps: AppDeps): Hono {
       try {
         if (action === 'pause') deps.orchestrator.pause(id)
         else if (action === 'cancel') deps.orchestrator.cancel(id)
-        else void deps.orchestrator.resume(id)
+        else runBackground(id, 'resume failed', deps.orchestrator.resume(id))
         return c.json({ ok: true, run: deps.store.getRun(id) })
       } catch (err) {
         return c.json({ error: (err as Error).message }, 409)
@@ -157,14 +192,15 @@ export function createApp(deps: AppDeps): Hono {
   control('cancel')
 
   api.post('/runs/:id/stages/:sid/answer', async (c) => {
+    const id = c.req.param('id')
+    if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
     const parsed = Answer.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: 'choice required' }, 400)
     try {
-      void deps.orchestrator.answer(
-        c.req.param('id'),
-        c.req.param('sid'),
-        parsed.data.choice,
-        parsed.data.note,
+      runBackground(
+        id,
+        'answer failed',
+        deps.orchestrator.answer(id, c.req.param('sid'), parsed.data.choice, parsed.data.note),
       )
       return c.json({ ok: true })
     } catch (err) {
@@ -173,15 +209,23 @@ export function createApp(deps: AppDeps): Hono {
   })
 
   api.post('/runs/:id/stages/:sid/instruct', async (c) => {
+    const id = c.req.param('id')
+    if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
     const parsed = Instruct.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: 'text required' }, 400)
-    deps.orchestrator.instruct(c.req.param('id'), c.req.param('sid'), parsed.data.text)
-    return c.json({ ok: true })
+    try {
+      deps.orchestrator.instruct(id, c.req.param('sid'), parsed.data.text)
+      return c.json({ ok: true })
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 404)
+    }
   })
 
   api.post('/runs/:id/stages/:sid/rerun', (c) => {
+    const id = c.req.param('id')
+    if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
     try {
-      void deps.orchestrator.rerun(c.req.param('id'), c.req.param('sid'))
+      runBackground(id, 'rerun failed', deps.orchestrator.rerun(id, c.req.param('sid')))
       return c.json({ ok: true })
     } catch (err) {
       return c.json({ error: (err as Error).message }, 409)
@@ -189,6 +233,7 @@ export function createApp(deps: AppDeps): Hono {
   })
 
   api.route('/', reviewRoutes(deps))
+  api.all('*', (c) => c.json({ error: 'not found' }, 404))
   app.route('/api/v1', api)
 
   if (deps.dashboardDir && existsSync(join(deps.dashboardDir, 'index.html'))) {

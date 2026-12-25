@@ -12,7 +12,8 @@ export default defineNuxtConfig({
   },
   nitro: {
     devProxy: {
-      '/api': { target: 'http://127.0.0.1:4310/api', changeOrigin: true },
+      // Preserve the browser's Host header so same-origin CSRF checks on the API match Origin.
+      '/api': { target: 'http://127.0.0.1:4310/api', changeOrigin: false },
     },
   },
   app: {

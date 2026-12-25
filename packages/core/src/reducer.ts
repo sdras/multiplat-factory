@@ -64,9 +64,12 @@ export function applyEvent(view: RunView, e: Event): RunView {
       }
       break
     }
-    case 'artifact.added':
-      next.artifacts = [...next.artifacts, e.artifact]
+    case 'artifact.added': {
+      const i = next.artifacts.findIndex((a) => a.id === e.artifact.id)
+      next.artifacts =
+        i === -1 ? [...next.artifacts, e.artifact] : next.artifacts.with(i, e.artifact)
       break
+    }
     case 'test.result':
       next.tests = [...next.tests, e.result]
       if (e.result.kind === 'e2e' && e.result.target in next.partialFlows) {

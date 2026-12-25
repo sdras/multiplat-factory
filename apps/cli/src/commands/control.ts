@@ -1,23 +1,49 @@
 import { defineCommand } from 'citty'
 import { join } from 'pathe'
 import type { Artifact, Run, Stage } from '@mpf/core'
-import { api, config, ensureDaemon, log } from './shared.ts'
+import type { Daemon } from '@mpf/server'
+import { api, config, ensureDaemon, followRun, log, printSummary } from './shared.ts'
 
-async function withDaemon<T>(fn: (url: string) => Promise<T>): Promise<T> {
+async function withDaemon<T>(
+  fn: (ctx: { url: string; embedded?: Daemon }) => Promise<T>,
+): Promise<T> {
   const cfg = await config()
-  const { url, embedded } = await ensureDaemon(cfg)
+  const ctx = await ensureDaemon(cfg)
   try {
-    return await fn(url)
+    return await fn(ctx)
   } finally {
-    await embedded?.close()
+    await ctx.embedded?.close()
   }
+}
+
+function lastEventSeq(embedded: Daemon | undefined, runId: string): number {
+  if (!embedded) return -1
+  const events = embedded.store.listAllEvents(runId)
+  return events.at(-1)?.seq ?? -1
+}
+
+async function followIfEmbedded(
+  url: string,
+  runId: string,
+  embedded: Daemon | undefined,
+  after: number,
+) {
+  if (!embedded) return
+  log.info(`driving run in-process (dashboard while running: ${url}/runs/${runId})`)
+  const { view, interrupted } = await followRun(url, runId, { embedded, after })
+  if (interrupted) {
+    process.exitCode = 130
+    return
+  }
+  printSummary(view)
+  if (view.run?.status !== 'succeeded') process.exitCode = 1
 }
 
 export const statusCommand = defineCommand({
   meta: { name: 'status', description: 'Show a run and its stages' },
   args: { run: { type: 'positional', description: 'Run id', required: true } },
   async run({ args }) {
-    await withDaemon(async (url) => {
+    await withDaemon(async ({ url }) => {
       const { run, stages, artifacts } = await api<{
         run: Run
         stages: Stage[]
@@ -47,9 +73,15 @@ export const resumeCommand = defineCommand({
   meta: { name: 'resume', description: 'Resume a paused run (also continues past a --until stop)' },
   args: { run: { type: 'positional', description: 'Run id', required: true } },
   async run({ args }) {
-    await withDaemon(async (url) => {
+    await withDaemon(async ({ url, embedded }) => {
+      const after = lastEventSeq(embedded, args.run)
       await api(url, `/runs/${args.run}/resume`, { method: 'POST' })
-      log.success(`resumed ${args.run}; follow it at ${url}/runs/${args.run}`)
+      if (!embedded) {
+        log.success(`resumed ${args.run}; follow it at ${url}/runs/${args.run}`)
+        return
+      }
+      log.success(`resumed ${args.run}`)
+      await followIfEmbedded(url, args.run, embedded, after)
     })
   },
 })
@@ -70,12 +102,14 @@ export const answerCommand = defineCommand({
     note: { type: 'string', description: 'Optional note for the worker' },
   },
   async run({ args }) {
-    await withDaemon(async (url) => {
+    await withDaemon(async ({ url, embedded }) => {
+      const after = lastEventSeq(embedded, args.run)
       await api(url, `/runs/${args.run}/stages/${args.stage}/answer`, {
         method: 'POST',
         body: JSON.stringify({ choice: args.choice, note: args.note }),
       })
       log.success(`answered ${args.stage} with "${args.choice}"`)
+      if (args.choice !== 'reject') await followIfEmbedded(url, args.run, embedded, after)
     })
   },
 })
@@ -87,11 +121,17 @@ export const rerunCommand = defineCommand({
     stage: { type: 'positional', description: 'Stage id', required: true },
   },
   async run({ args }) {
-    await withDaemon(async (url) => {
+    await withDaemon(async ({ url, embedded }) => {
+      const after = lastEventSeq(embedded, args.run)
       await api(url, `/runs/${args.run}/stages/${args.stage}/rerun`, { method: 'POST' })
-      log.success(
-        `re-running ${args.stage} and its dependents; follow it at ${url}/runs/${args.run}`,
-      )
+      if (!embedded) {
+        log.success(
+          `re-running ${args.stage} and its dependents; follow it at ${url}/runs/${args.run}`,
+        )
+        return
+      }
+      log.success(`re-running ${args.stage} and its dependents`)
+      await followIfEmbedded(url, args.run, embedded, after)
     })
   },
 })
@@ -104,7 +144,14 @@ export const instructCommand = defineCommand({
     text: { type: 'positional', description: 'Instruction text', required: true },
   },
   async run({ args }) {
-    await withDaemon(async (url) => {
+    await withDaemon(async ({ url, embedded }) => {
+      if (embedded) {
+        log.error(
+          'no daemon is running; `mpf instruct` only reaches an active run driven by `mpf serve`',
+        )
+        process.exitCode = 1
+        return
+      }
       await api(url, `/runs/${args.run}/stages/${args.stage}/instruct`, {
         method: 'POST',
         body: JSON.stringify({ text: args.text }),

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { AppSpec, Artifact, BehaviorSpec, Run, Stage } from '@mpf/core/schemas'
 
+definePageMeta({ key: (route) => route.path })
+
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
@@ -25,8 +27,16 @@ onMounted(async () => {
     artifacts.value = snap.artifacts
     const s = latest('appspec')
     const b = latest('behaviorspec')
-    if (s) spec.value = await (await fetch(contentUrl(s))).json()
-    if (b) behaviors.value = await (await fetch(contentUrl(b))).json()
+    if (s) {
+      const res = await fetch(contentUrl(s))
+      if (!res.ok) throw new Error(`Could not load app spec (${res.status})`)
+      spec.value = await res.json()
+    }
+    if (b) {
+      const res = await fetch(contentUrl(b))
+      if (!res.ok) throw new Error(`Could not load behavior spec (${res.status})`)
+      behaviors.value = await res.json()
+    }
   } catch (e) {
     error.value = (e as Error).message
   }

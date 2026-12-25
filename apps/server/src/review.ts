@@ -8,11 +8,19 @@ export function reviewRoutes(deps: ReviewDeps) {
   const api = new Hono()
   const review = new ProjectReview(deps)
   api.use('*', async (c, next) => {
-    if (c.req.method !== 'GET') {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
       const origin = c.req.header('origin')
-      const host = c.req.header('host')
-      if (origin && new URL(origin).host !== host)
-        return c.json({ error: 'Use the dashboard on this server to make changes.' }, 403)
+      const host = c.req.header('host') ?? new URL(c.req.url).host
+      if (origin) {
+        let originHost: string
+        try {
+          originHost = new URL(origin).host
+        } catch {
+          return c.json({ error: 'Invalid request origin.' }, 403)
+        }
+        if (originHost !== host)
+          return c.json({ error: 'Use the dashboard on this server to make changes.' }, 403)
+      }
       if (!c.req.header('content-type')?.includes('application/json'))
         return c.json({ error: 'Send JSON input.' }, 415)
     }
@@ -42,14 +50,14 @@ export function reviewRoutes(deps: ReviewDeps) {
         target,
         steps: RELEASE_STEPS[target].map((step) => ({
           ...step,
-          checked: state.entries.some(
-            (e) =>
-              e.kind === 'checklist' &&
-              e.runId === id &&
-              e.target === target &&
-              e.item === step.id &&
-              e.checked,
-          ),
+          checked:
+            state.entries.findLast(
+              (e): e is Extract<typeof e, { kind: 'checklist' }> =>
+                e.kind === 'checklist' &&
+                e.runId === id &&
+                e.target === target &&
+                e.item === step.id,
+            )?.checked ?? false,
         })),
       })),
       stages: deps.store.listStages(id),

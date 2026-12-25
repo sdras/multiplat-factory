@@ -30,6 +30,8 @@ export interface DaemonOptions {
   store?: RunStore
   dashboardDir?: string
   version?: string
+  /** Write and manage daemon.json (default true). Set false for ephemeral embedded CLI daemons. */
+  writeInfo?: boolean
 }
 
 export interface Daemon {
@@ -86,6 +88,8 @@ export function defaultDashboardDir(): string | undefined {
 export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const dataDir = opts.dataDir ?? opts.config.dataDir ?? mpfHome()
   ensureDir(dataDir)
+  const manageInfo = opts.writeInfo !== false
+  const ownsStore = !opts.store
   const store = opts.store ?? new SqliteRunStore(dbPath(dataDir))
   const bus = new RunEventBus(store)
   const real = opts.registry ?? realRegistry(opts.config)
@@ -111,38 +115,67 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     version: opts.version ?? 'dev',
   })
 
-  const server: ServerType = await new Promise((resolve) => {
-    const s = serve(
-      { fetch: app.fetch, port: opts.config.server.port, hostname: opts.config.server.host },
-      () => resolve(s),
-    )
-  })
+  let server: ServerType
+  try {
+    server = await new Promise<ServerType>((resolve, reject) => {
+      const s = serve(
+        { fetch: app.fetch, port: opts.config.server.port, hostname: opts.config.server.host },
+        () => {
+          s.off('error', onError)
+          resolve(s)
+        },
+      )
+      const onError = (err: Error) => reject(err)
+      s.once('error', onError)
+    })
+  } catch (err) {
+    if (ownsStore) store.close()
+    throw err
+  }
   const addr = server.address()
   const port = typeof addr === 'object' && addr ? addr.port : opts.config.server.port
   const url = `http://${opts.config.server.host}:${port}`
   const infoPath = daemonInfoPath(dataDir)
-  writeFileSync(
-    infoPath,
-    JSON.stringify({ url, pid: process.pid, startedAt: new Date().toISOString() }, null, 2),
-  )
+  if (manageInfo) {
+    writeFileSync(
+      infoPath,
+      JSON.stringify({ url, pid: process.pid, startedAt: new Date().toISOString() }, null, 2),
+    )
+  }
 
+  let closed: Promise<void> | undefined
   return {
     url,
     port,
     orchestrator,
     store,
     bus,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: () => {
+      if (closed) return closed
+      closed = new Promise<void>((resolve) => {
         server.close(() => {
-          try {
-            if (existsSync(infoPath)) unlinkSync(infoPath)
-          } catch {
-            /* ignore */
+          if (manageInfo) {
+            try {
+              const current = readDaemonInfo(dataDir)
+              if (current?.pid === process.pid && existsSync(infoPath)) unlinkSync(infoPath)
+            } catch {
+              /* ignore */
+            }
           }
-          store.close()
+          if (ownsStore) {
+            try {
+              store.close()
+            } catch {
+              /* already closed */
+            }
+          }
           resolve()
         })
-      }),
+        if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections()
+        }
+      })
+      return closed
+    },
   }
 }

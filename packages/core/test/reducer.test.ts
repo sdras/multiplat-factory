@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyEvents, emptyView, PARTIAL_FLOWS_LOG } from '../src/reducer.ts'
-import { Stage, TestResult, type Event, type EventPayload } from '../src/schemas/index.ts'
+import { Artifact, Stage, TestResult, type Event, type EventPayload } from '../src/schemas/index.ts'
 
 const ts = new Date().toISOString()
 
@@ -97,5 +97,23 @@ describe('reducer: partial flows', () => {
     expect(view.partialFlows).toEqual({})
     expect(view.transcripts['_run']).toHaveLength(1)
     expect(view.transcripts['test:android']).toHaveLength(1)
+  })
+})
+
+describe('reducer: artifact deduplication', () => {
+  it('replaces existing artifacts by id when SSE replays over a seeded snapshot', () => {
+    const artifact = Artifact.parse({
+      id: 'art-1',
+      runId: 'r1',
+      stageId: 'report',
+      kind: 'port-readme',
+      relPath: 'workspace/web/PORT.md',
+      mime: 'text/markdown',
+      createdAt: ts,
+    })
+    const seeded = { ...emptyView(), artifacts: [artifact] }
+    const replayed = applyEvents(seeded, events([[{ type: 'artifact.added', artifact }, 'report']]))
+    expect(replayed.artifacts).toHaveLength(1)
+    expect(replayed.artifacts[0]?.id).toBe('art-1')
   })
 })

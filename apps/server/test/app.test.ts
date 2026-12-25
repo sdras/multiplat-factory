@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { MpfConfig, RunEventBus, SqliteRunStore } from '@mpf/core'
+import { MpfConfig, RunEventBus, SqliteRunStore, newId } from '@mpf/core'
 import { Orchestrator, fakeRegistry } from '@mpf/orchestrator'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from '../src/app.ts'
+import { daemonInfoPath, readDaemonInfo, startDaemon } from '../src/daemon.ts'
 
 function makeApp() {
   const store = new SqliteRunStore(':memory:')
@@ -120,6 +121,147 @@ describe('server API', () => {
     const text = await readSome(sse, 300)
     expect(text).toContain('event: run.status')
     expect(text).toContain('id: 0')
+
+    // Reconnect with Last-Event-ID resumes past earlier events even when ?after=-1 is in the URL
+    const all = store.listAllEvents(run.id)
+    const lastSeq = all.at(-1)!.seq
+    const resumed = await app.request(`/api/v1/runs/${run.id}/events?after=-1`, {
+      headers: { 'Last-Event-ID': String(lastSeq - 1) },
+    })
+    const resumedText = await readSome(resumed, 250)
+    expect(resumedText).toContain(`id: ${lastSeq}`)
+    expect(resumedText).not.toContain('id: 0\n')
+  })
+
+  it('enforces Origin and JSON Content-Type on core mutations and returns 404 JSON on unknown API routes', async () => {
+    const { app } = makeApp()
+    const crossOrigin = await app.request('http://127.0.0.1:4310/api/v1/runs', {
+      method: 'POST',
+      headers: {
+        origin: 'https://evil.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ source: { locator: './x' }, targets: ['web'] }),
+    })
+    expect(crossOrigin.status).toBe(403)
+
+    const badOrigin = await app.request('http://127.0.0.1:4310/api/v1/runs', {
+      method: 'POST',
+      headers: {
+        origin: 'not a valid url',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ source: { locator: './x' }, targets: ['web'] }),
+    })
+    expect(badOrigin.status).toBe(403)
+
+    const wrongType = await app.request('http://127.0.0.1:4310/api/v1/runs', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ source: { locator: './x' }, targets: ['web'] }),
+    })
+    expect(wrongType.status).toBe(415)
+
+    const sameOrigin = await app.request('http://localhost:4311/api/v1/runs', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:4311',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        source: { locator: './x' },
+        targets: ['web'],
+        options: { fake: true },
+      }),
+    })
+    expect(sameOrigin.status).toBe(201)
+
+    const missing = await app.request('/api/v1/does-not-exist')
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get('content-type')).toContain('application/json')
+  })
+
+  it('rejects unknown stage ids on rerun/instruct and returns 400 for directory artifacts', async () => {
+    const { app, store, orchestrator } = makeApp()
+    const run = orchestrator.createRun({
+      source: { locator: './x' },
+      targets: ['web'],
+      options: { fake: true, coreMode: 'never' },
+    })
+    const distDir = join(run.runDir, 'workspace', 'web', 'dist')
+    mkdirSync(distDir, { recursive: true })
+    const artId = newId()
+    store.addArtifact({
+      id: artId,
+      runId: run.id,
+      stageId: 'build:web',
+      kind: 'web-dist',
+      relPath: 'workspace/web/dist',
+      mime: 'inode/directory',
+      createdAt: run.createdAt,
+      meta: { target: 'web' },
+    })
+
+    const dirRes = await app.request(`/api/v1/runs/${run.id}/artifacts/${artId}/content`)
+    expect(dirRes.status).toBe(400)
+
+    const rerunBad = await app.request(`/api/v1/runs/${run.id}/stages/no-such-stage/rerun`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    })
+    expect(rerunBad.status).toBe(409)
+
+    const instructBad = await app.request(`/api/v1/runs/${run.id}/stages/no-such-stage/instruct`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'hello' }),
+    })
+    expect(instructBad.status).toBe(404)
+  })
+
+  it('keeps daemon.json isolated from embedded daemons and rejects EADDRINUSE cleanly', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'mpf-daemon-test-'))
+    const base = MpfConfig.parse({ dataDir })
+    const cfg = { ...base, server: { ...base.server, host: '127.0.0.1', port: 0 } }
+    const primary = await startDaemon({ config: cfg, dataDir, version: 'test' })
+    try {
+      const infoBefore = readDaemonInfo(dataDir)
+      expect(infoBefore?.url).toBe(primary.url)
+      expect(infoBefore?.pid).toBe(process.pid)
+
+      // Embedded daemon with writeInfo: false must not clobber or unlink daemon.json
+      const embedded = await startDaemon({
+        config: cfg,
+        dataDir,
+        version: 'test',
+        writeInfo: false,
+      })
+      expect(readDaemonInfo(dataDir)?.url).toBe(primary.url)
+      await embedded.close()
+      expect(existsSync(daemonInfoPath(dataDir))).toBe(true)
+      expect(readDaemonInfo(dataDir)?.url).toBe(primary.url)
+
+      // Binding the same port rejects cleanly instead of crashing the process
+      const busyCfg = MpfConfig.parse({
+        dataDir,
+        server: { host: '127.0.0.1', port: primary.port },
+      })
+      await expect(
+        startDaemon({ config: busyCfg, dataDir, version: 'test', writeInfo: false }),
+      ).rejects.toThrow()
+
+      // Closing a daemon whose PID no longer matches daemon.json leaves the newer file alone
+      writeFileSync(
+        daemonInfoPath(dataDir),
+        JSON.stringify({ url: 'http://127.0.0.1:9999', pid: process.pid + 9999, startedAt: 'x' }),
+      )
+      await primary.close()
+      expect(JSON.parse(readFileSync(daemonInfoPath(dataDir), 'utf8')).url).toBe(
+        'http://127.0.0.1:9999',
+      )
+    } finally {
+      await primary.close().catch(() => {})
+    }
   })
 })
 

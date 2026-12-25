@@ -1,7 +1,7 @@
 import { defineCommand } from 'citty'
 import { resolve } from 'pathe'
-import { STAGE_CATALOG, applyEvent, emptyView, type Event, type Run, type RunView } from '@mpf/core'
-import { api, config, ensureDaemon, log } from './shared.ts'
+import type { Run } from '@mpf/core'
+import { api, config, ensureDaemon, followRun, log, printSummary } from './shared.ts'
 
 export const portCommand = defineCommand({
   meta: { name: 'port', description: 'Port a source app to one or more targets' },
@@ -56,6 +56,11 @@ export const portCommand = defineCommand({
     const locator = /^(?:https?:|git@)/.test(args.source) ? args.source : resolve(args.source)
     const { url, embedded } = await ensureDaemon(cfg)
     try {
+      if (args.detach && embedded) {
+        log.error('--detach requires a running daemon; start one first with `mpf serve`')
+        process.exitCode = 1
+        return
+      }
       const run = await api<Run>(url, '/runs', {
         method: 'POST',
         body: JSON.stringify({
@@ -88,114 +93,30 @@ export const portCommand = defineCommand({
         }),
       })
       log.success(`run ${run.id} created (${run.targets.join(', ')})`)
-      log.info(`dashboard: ${url}/runs/${run.id}`)
+      if (embedded) log.info(`dashboard (live while this command runs): ${url}/runs/${run.id}`)
+      else log.info(`dashboard: ${url}/runs/${run.id}`)
       if (args.detach) return
-      const view = await follow(url, run.id)
+      const { view, interrupted } = await followRun(url, run.id, { embedded })
+      if (interrupted) {
+        if (embedded) process.exitCode = 130
+        return
+      }
       printSummary(view)
       const stoppedAsAsked = args.until && view.run?.status === 'paused'
-      if (stoppedAsAsked)
+      if (stoppedAsAsked) {
         log.success(
-          `stopped after "${args.until}" as requested; resume from the dashboard to continue`,
+          embedded
+            ? `stopped after "${args.until}" as requested; run \`mpf resume ${run.id}\` to continue`
+            : `stopped after "${args.until}" as requested; run \`mpf resume ${run.id}\` or resume at ${url}/runs/${run.id}`,
         )
+      } else if (view.run?.status === 'paused' && view.run.costUsd >= view.run.options.budgetUsd) {
+        log.warn(
+          `run paused after reaching its $${view.run.options.budgetUsd} budget cap ($${view.run.costUsd.toFixed(2)} spent)`,
+        )
+      }
       if (view.run?.status !== 'succeeded' && !stoppedAsAsked) process.exitCode = 1
     } finally {
       await embedded?.close()
     }
   },
 })
-
-/** Stream events until the run settles; print compact progress to the terminal. */
-async function follow(url: string, runId: string): Promise<RunView> {
-  const res = await fetch(`${url}/api/v1/runs/${runId}/events?after=-1`)
-  if (!res.ok || !res.body) throw new Error(`cannot stream events: ${res.status}`)
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let view = emptyView()
-  const seenStage = new Map<string, string>()
-  const settled = new Set([
-    'succeeded',
-    'partial',
-    'failed',
-    'cancelled',
-    'waiting_human',
-    'paused',
-  ])
-  outer: for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let idx: number
-    while ((idx = buffer.indexOf('\n\n')) !== -1) {
-      const frame = buffer.slice(0, idx)
-      buffer = buffer.slice(idx + 2)
-      const data = frame
-        .split('\n')
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trim())
-        .join('\n')
-      if (!data || frame.includes('event: ping')) continue
-      const event = JSON.parse(data) as Event
-      view = applyEvent(view, event)
-      report(event, seenStage)
-      if (event.type === 'run.status' && settled.has(event.run.status) && event.seq > 0) {
-        if (event.run.status === 'waiting_human') {
-          log.warn(
-            `run is waiting for you: open ${url}/runs/${runId} to answer, or re-run with --yes`,
-          )
-        }
-        break outer
-      }
-    }
-  }
-  await reader.cancel().catch(() => {})
-  return view
-}
-
-function report(e: Event, seen: Map<string, string>) {
-  switch (e.type) {
-    case 'stage.status': {
-      const prev = seen.get(e.stage.id)
-      if (prev === e.stage.status) return
-      seen.set(e.stage.id, e.stage.status)
-      if (e.stage.status === 'pending' || e.stage.status === 'queued') return
-      const title =
-        STAGE_CATALOG[e.stage.kind].title + (e.stage.target ? ` [${e.stage.target}]` : '')
-      const extra = e.stage.skipReason
-        ? ` (${e.stage.skipReason})`
-        : e.stage.error
-          ? ` (${e.stage.error.message})`
-          : ''
-      log.info(`${e.stage.status.padEnd(13)} ${title}${extra}`)
-      return
-    }
-    case 'log':
-      if (e.level === 'warn' || e.level === 'error') log[e.level](e.message)
-      return
-    case 'human.required':
-      log.warn(`needs a decision: ${e.reason}`)
-      return
-    case 'cost.update':
-      return
-    default:
-      return
-  }
-}
-
-function printSummary(view: RunView) {
-  const run = view.run
-  if (!run) return
-  const counts = view.stages.reduce<Record<string, number>>((acc, s) => {
-    acc[s.status] = (acc[s.status] ?? 0) + 1
-    return acc
-  }, {})
-  console.log('')
-  log.info(`run ${run.id}: ${run.status}  cost $${run.costUsd.toFixed(2)}`)
-  log.info(
-    `stages: ${Object.entries(counts)
-      .map(([k, v]) => `${k} ${v}`)
-      .join(', ')}`,
-  )
-  if (view.artifacts.length)
-    log.info(`artifacts: ${view.artifacts.map((a) => a.relPath).join(', ')}`)
-}

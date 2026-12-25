@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { Artifact } from '@mpf/core/schemas'
+
+definePageMeta({ key: (route) => route.path })
 const id = String(useRoute().params.id)
 const api = useApi()
 const { view, error, connected } = useRunView(id)

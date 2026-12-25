@@ -1,9 +1,13 @@
 export function useApi() {
   const base = useRuntimeConfig().public.apiBase as string
   async function call<T>(path: string, init?: RequestInit): Promise<T> {
+    const isGet = !init?.method || init.method.toUpperCase() === 'GET'
     const res = await fetch(`${base}${path}`, {
       ...init,
-      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+      headers: {
+        ...(isGet ? {} : { 'content-type': 'application/json' }),
+        ...(init?.headers ?? {}),
+      },
     })
     const body = (await res.json().catch(() => ({}))) as T & { error?: string }
     if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)

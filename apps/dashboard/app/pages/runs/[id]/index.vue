@@ -2,6 +2,8 @@
 import { STAGE_CATALOG } from '@mpf/core/stages'
 import type { Stage, TestResult } from '@mpf/core/schemas'
 
+definePageMeta({ key: (route) => route.path })
+
 const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
@@ -436,7 +438,8 @@ const readmes = computed(() => [
               />
               <ul v-if="view.artifacts.length" class="artifacts">
                 <li v-for="a in view.artifacts" :key="a.id">
-                  <a :href="artifactUrl(a.id)" target="_blank" rel="noopener" class="mono">{{
+                  <code v-if="a.mime === 'inode/directory'" class="mono">{{ a.relPath }}</code>
+                  <a v-else :href="artifactUrl(a.id)" target="_blank" rel="noopener" class="mono">{{
                     a.relPath
                   }}</a>
                   <span class="muted small">{{ a.kind }}</span>
