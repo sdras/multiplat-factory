@@ -2,7 +2,11 @@
 import { defineCommand, runMain } from 'citty'
 import {
   answerCommand,
+  budgetCommand,
+  cancelCommand,
+  followCommand,
   instructCommand,
+  pauseCommand,
   rerunCommand,
   resumeCommand,
   statusCommand,
@@ -27,7 +31,11 @@ const main = defineCommand({
     port: portCommand,
     runs: runsCommand,
     status: statusCommand,
+    follow: followCommand,
+    pause: pauseCommand,
     resume: resumeCommand,
+    budget: budgetCommand,
+    cancel: cancelCommand,
     answer: answerCommand,
     rerun: rerunCommand,
     instruct: instructCommand,

@@ -585,6 +585,10 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--accent);
+}
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible) {
   outline: none;
 }
 input:disabled {
@@ -1120,7 +1124,7 @@ td.num {
   position: absolute;
   top: 7px;
   height: 26px;
-  min-width: 8px;
+  min-width: 14px;
   border-radius: 2px;
   display: flex;
   align-items: center;
@@ -1406,8 +1410,10 @@ td.num {
     grid-template-columns: 120px minmax(0, 1fr);
     gap: 8px 16px;
   }
+  .strip .col-id,
   .strip .col-targets,
   .strip .col-cost,
+  .head-row .col-id,
   .head-row .col-targets,
   .head-row .col-cost {
     display: none;

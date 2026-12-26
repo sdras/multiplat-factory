@@ -68,7 +68,7 @@ const section = computed(() =>
 )
 const doctorLink = computed(() => {
   if (!runId.value) return '/doctor'
-  const last = route.path.split('/').pop()
+  const last = route.path === '/runs/new' ? 'new' : route.path.split('/').pop()
   return {
     path: `/runs/${runId.value}/doctor`,
     query: { returnTo: section.value === 'doctor' ? route.query.returnTo : last },
@@ -85,6 +85,22 @@ const runLinks = computed(() =>
       ]
     : [],
 )
+function isRunLinkCurrent(target: string): boolean {
+  if (target.startsWith('/runs/new?')) {
+    return route.path === '/runs/new' && route.query.from === runId.value
+  }
+  if (route.path === target) return true
+  if (
+    target.endsWith('/plan') &&
+    (route.path === `/runs/${runId.value}/spec` || route.path === `/runs/${runId.value}/core`)
+  ) {
+    return true
+  }
+  if (target.endsWith('/tests') && route.path === `/runs/${runId.value}/critic`) {
+    return true
+  }
+  return false
+}
 const detailHero = computed(() => {
   if (!runId.value) return undefined
   const last = route.path.split('/').pop()
@@ -123,11 +139,24 @@ const detailHero = computed(() => {
         ><AppMark /><span class="lbl brand-name">Multiplat Factory</span></NuxtLink
       >
       <nav v-if="!isBoard" class="nav" aria-label="Sections">
-        <NuxtLink to="/" :class="{ on: section === 'runs' }">Runs</NuxtLink
-        ><NuxtLink to="/runs/new" :class="{ on: section === 'new' }">New run</NuxtLink
-        ><NuxtLink :to="doctorLink" :class="{ on: section === 'doctor' }">Doctor</NuxtLink>
+        <NuxtLink
+          to="/"
+          :class="{ on: section === 'runs' }"
+          :aria-current="section === 'runs' ? 'page' : undefined"
+          >Runs</NuxtLink
+        ><NuxtLink
+          to="/runs/new"
+          :class="{ on: section === 'new' }"
+          :aria-current="section === 'new' ? 'page' : undefined"
+          >New run</NuxtLink
+        ><NuxtLink
+          :to="doctorLink"
+          :class="{ on: section === 'doctor' }"
+          :aria-current="section === 'doctor' ? 'page' : undefined"
+          >Doctor</NuxtLink
+        >
       </nav>
-      <div class="topbar-status">
+      <div class="topbar-status" role="status" aria-live="polite">
         <span
           class="lamp"
           :class="ok ? 'st-succeeded' : checked ? 'st-failed' : 'st-pending'"
@@ -164,7 +193,7 @@ const detailHero = computed(() => {
         v-for="[path, label] in runLinks"
         :key="path"
         :to="path!"
-        :aria-current="route.fullPath === path ? 'page' : undefined"
+        :aria-current="isRunLinkCurrent(path!) ? 'page' : undefined"
         >{{ label }}</NuxtLink
       >
       <NuxtLink

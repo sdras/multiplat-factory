@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'pathe'
 import { STAGE_CATALOG, newId, type StageKind } from '@mpf/core'
 import type { StageContext, StageOutcome, StageRunner, StageRunnerRegistry } from '@mpf/harness'
 
@@ -140,7 +142,24 @@ class FakeStage implements StageRunner {
     }
 
     if (this.kind === 'report') {
-      ctx.addArtifact({ kind: 'port-readme', relPath: 'PORT.md', mime: 'text/markdown' })
+      mkdirSync(ctx.run.runDir, { recursive: true })
+      const md = [
+        `# Demo Port Report`,
+        '',
+        `This report was produced by the rehearsal (\`--fake\`) pipeline for \`${ctx.run.source.locator}\`.`,
+        '',
+        `- **Targets:** ${ctx.run.targets.join(', ')}`,
+        `- **Shared core:** ${ctx.run.options.coreMode}`,
+        `- **Note:** No models or platform toolchains were called. Run without \`--fake\` to generate buildable apps.`,
+        '',
+      ].join('\n')
+      writeFileSync(join(ctx.run.runDir, 'PORT.md'), md, 'utf8')
+      ctx.addArtifact({
+        kind: 'port-readme',
+        relPath: 'PORT.md',
+        mime: 'text/markdown',
+        meta: { target: ctx.run.targets.join(', ') },
+      })
     }
 
     return { status: 'succeeded', costUsd: info.llm ? 0.02 : 0 }

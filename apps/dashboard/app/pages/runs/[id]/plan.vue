@@ -3,6 +3,8 @@ import type { Artifact, PortPlan, Run, Stage } from '@mpf/core/schemas'
 
 definePageMeta({ key: (route) => route.path })
 
+const { isBoard } = useDashboardStyle()
+const project = useBoardProject()
 const review = useProjectReview()
 const route = useRoute()
 const id = String(route.params.id)
@@ -10,6 +12,7 @@ const api = useApi()
 const run = ref<Run>()
 const planStage = ref<Stage>()
 const plan = ref<PortPlan>()
+const loaded = ref(false)
 const error = ref<string>()
 const actionError = ref<string>()
 const note = ref('')
@@ -18,6 +21,11 @@ async function load() {
   try {
     const snap = await api.get<{ run: Run; stages: Stage[]; artifacts: Artifact[] }>(`/runs/${id}`)
     run.value = snap.run
+    project.value = {
+      id: snap.run.id,
+      name: projectName(snap.run.source.locator),
+      status: snap.run.status,
+    }
     planStage.value = snap.stages.find((s) => s.id === 'plan')
     const a = [...snap.artifacts].reverse().find((x) => x.kind === 'portplan')
     if (a) {
@@ -27,6 +35,8 @@ async function load() {
     }
   } catch (e) {
     error.value = (e as Error).message
+  } finally {
+    loaded.value = true
   }
 }
 onMounted(load)
@@ -46,8 +56,8 @@ async function answer(choice: string) {
 
 <template>
   <div>
-    <div class="page-head">
-      <div>
+    <div v-if="!isBoard || plan || planStage" class="page-head">
+      <div v-if="!isBoard">
         <div class="crumbs">
           <NuxtLink :to="`/runs/${id}`" class="row" style="gap: 6px; color: var(--ink-2)"
             ><UiIcon name="arrow-left" :size="12" />Run
@@ -60,6 +70,10 @@ async function answer(choice: string) {
           <h1 class="title">Port plan</h1>
           <StatusAnnunciator v-if="planStage" :status="planStage.status" />
         </div>
+      </div>
+      <div v-else-if="planStage" class="row" style="gap: 14px">
+        <StatusAnnunciator :status="planStage.status" />
+        <NuxtLink :to="`/runs/${id}/spec`" class="inline small">App specification</NuxtLink>
       </div>
       <div class="grow" />
       <div v-if="plan" class="readouts">
@@ -81,10 +95,11 @@ async function answer(choice: string) {
       </div>
     </div>
 
-    <div v-if="error" class="callout bad" style="margin-bottom: 16px">
+    <div v-if="error" class="callout bad" role="alert" style="margin-bottom: 16px">
       <span class="lamp" />
       <div class="body">{{ error }}</div>
     </div>
+    <p v-else-if="!loaded" role="status" class="muted">Loading plan…</p>
     <p v-else-if="!plan" class="muted">
       No plan yet. It appears once the "Port plan" stage finishes.
     </p>

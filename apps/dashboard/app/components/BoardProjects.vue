@@ -12,7 +12,7 @@ const groups = computed(() =>
     (p) =>
       filter.value === 'all' ||
       (filter.value === 'needs'
-        ? ['failed', 'partial', 'waiting_human'].includes(p.history[0]!.status)
+        ? ['failed', 'partial', 'waiting_human', 'paused'].includes(p.history[0]!.status)
         : ACTIVE_RUN.has(p.history[0]!.status)),
   ),
 )

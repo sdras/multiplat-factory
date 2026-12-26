@@ -93,9 +93,12 @@ export const setupCommand = defineCommand({
           console.log('  skipped')
           continue
         }
+        const shell =
+          process.platform === 'win32'
+            ? { command: 'cmd.exe', args: ['/d', '/s', '/c', command] }
+            : { command: 'sh', args: ['-c', command] }
         const r = await runProcess({
-          command: 'sh',
-          args: ['-c', command],
+          ...shell,
           env: process.env,
           timeoutMs: 60 * 60_000,
           onStdout: (c) => process.stdout.write(c),

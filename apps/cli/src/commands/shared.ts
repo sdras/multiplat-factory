@@ -1,4 +1,5 @@
 import { consola } from 'consola'
+import { join } from 'pathe'
 import {
   STAGE_CATALOG,
   applyEvent,
@@ -105,6 +106,7 @@ export async function followRun(
 
   let view = emptyView()
   const seenStage = new Map<string, string>()
+  const progress = { lastDollar: 0 }
   const settled = new Set([
     'succeeded',
     'partial',
@@ -139,7 +141,7 @@ export async function followRun(
         if (!data || frame.includes('event: ping')) continue
         const event = JSON.parse(data) as Event
         view = applyEvent(view, event)
-        reportEvent(event, seenStage)
+        reportEvent(event, seenStage, progress, view.run?.options.budgetUsd)
         if (event.type === 'run.status' && settled.has(event.run.status) && event.seq > 0) {
           if (event.run.status === 'waiting_human') {
             const stageId = view.pending?.stageId ?? '<stageId>'
@@ -177,7 +179,12 @@ export async function followRun(
   return { view, interrupted }
 }
 
-function reportEvent(e: Event, seen: Map<string, string>) {
+function reportEvent(
+  e: Event,
+  seen: Map<string, string>,
+  progress: { lastDollar: number },
+  budgetUsd?: number,
+) {
   switch (e.type) {
     case 'stage.status': {
       const prev = seen.get(e.stage.id)
@@ -194,14 +201,44 @@ function reportEvent(e: Event, seen: Map<string, string>) {
       log.info(`${e.stage.status.padEnd(13)} ${title}${extra}`)
       return
     }
+    case 'build.result': {
+      const target = e.stageId?.split(':')[1]
+      const label = target ? ` [${target}]` : ''
+      log.info(
+        `build${label} ${e.ok ? 'ok' : `failed (${e.errors} error${e.errors === 1 ? '' : 's'})`}${e.warnings ? `, ${e.warnings} warning${e.warnings === 1 ? '' : 's'}` : ''}`,
+      )
+      return
+    }
+    case 'test.result': {
+      const r = e.result
+      const flaky = r.summary.flaky ? `, ${r.summary.flaky} flaky` : ''
+      log.info(
+        `test  [${r.target}] ${r.kind}: ${r.status} ${r.summary.passed}/${r.summary.total}${flaky}`,
+      )
+      return
+    }
+    case 'critic.verdict': {
+      const v = e.verdict
+      log.info(
+        `critic [${v.target}] round ${v.round}: ${v.decision} (fidelity ${v.scores.fidelity}/5, ${v.findings.length} finding${v.findings.length === 1 ? '' : 's'})`,
+      )
+      return
+    }
     case 'log':
       if (e.level === 'warn' || e.level === 'error') log[e.level](e.message)
       return
     case 'human.required':
       log.warn(`needs a decision: ${e.reason}`)
       return
-    case 'cost.update':
+    case 'cost.update': {
+      const bucket = Math.floor(e.runCostUsd)
+      if (bucket > progress.lastDollar) {
+        progress.lastDollar = bucket
+        const cap = budgetUsd ? ` / $${budgetUsd}` : ''
+        log.info(`spend         $${e.runCostUsd.toFixed(2)}${cap}`)
+      }
       return
+    }
     default:
       return
   }
@@ -224,6 +261,13 @@ export function printSummary(view: RunView) {
       .join(', ')}`,
   )
   if (run.summary) log.info(`result: ${run.summary}`)
-  if (view.artifacts.length)
-    log.info(`artifacts: ${view.artifacts.map((a) => a.relPath).join(', ')}`)
+  log.info(`run dir: ${run.runDir}`)
+  const readmes = new Map(
+    view.artifacts
+      .filter((a) => a.kind === 'port-readme')
+      .map((a) => [String(a.meta.target ?? 'port'), a]),
+  )
+  for (const [target, a] of readmes) {
+    log.info(`PORT.md [${target}]: ${join(run.runDir, a.relPath)}`)
+  }
 }

@@ -32,6 +32,10 @@ export const portCommand = defineCommand({
     },
     core: { type: 'string', description: 'Shared WASM core: auto | always | never' },
     yes: { type: 'boolean', description: 'Skip human checkpoints (auto-approve the plan)' },
+    'pause-before-fix': {
+      type: 'boolean',
+      description: 'Pause before the first paid fix round of build or test stages',
+    },
     fake: {
       type: 'boolean',
       description: 'Run the fake pipeline (no LLM, no toolchains) to exercise the factory',
@@ -85,7 +89,11 @@ export const portCommand = defineCommand({
                 }
               : {}),
             ...(args.core ? { coreMode: args.core } : {}),
-            ...(args.yes ? { checkpoints: { planApproval: false, beforeFixLoop: false } } : {}),
+            ...(args.yes
+              ? { checkpoints: { planApproval: false, beforeFixLoop: false } }
+              : args['pause-before-fix']
+                ? { checkpoints: { planApproval: true, beforeFixLoop: true } }
+                : {}),
             ...(args.until ? { until: args.until } : {}),
             ...(args['web-framework'] ? { webFramework: args['web-framework'] } : {}),
             fake: Boolean(args.fake),
@@ -111,7 +119,7 @@ export const portCommand = defineCommand({
         )
       } else if (view.run?.status === 'paused' && view.run.costUsd >= view.run.options.budgetUsd) {
         log.warn(
-          `run paused after reaching its $${view.run.options.budgetUsd} budget cap ($${view.run.costUsd.toFixed(2)} spent); run \`mpf resume ${run.id} --budget <usd>\` to raise the cap and continue`,
+          `run paused after reaching its $${view.run.options.budgetUsd} budget cap ($${view.run.costUsd.toFixed(2)} spent); run \`mpf budget ${run.id} +30\` to add budget and continue`,
         )
       }
       if (view.run?.status !== 'succeeded' && !stoppedAsAsked) process.exitCode = 1

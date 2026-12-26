@@ -3,6 +3,7 @@ import type { Artifact } from '@mpf/core/schemas'
 
 definePageMeta({ key: (route) => route.path })
 
+const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
@@ -13,6 +14,7 @@ const wasmArtifact = computed<Artifact | undefined>(() =>
 )
 const parityReports = computed(() => view.value.tests.filter((t) => t.kind === 'parity'))
 const core = ref<BrowserCore>()
+const loadedArtifactId = ref<string>()
 const loadError = ref<string>()
 const selected = ref<string>()
 const input = ref('{}')
@@ -25,12 +27,13 @@ const fn = computed(() => core.value?.manifest.functions.find((f) => f.name === 
 watch(
   wasmArtifact,
   async (a) => {
-    if (!a || core.value) return
+    if (!a || loadedArtifactId.value === a.id) return
     loadError.value = undefined
     try {
       const res = await fetch(`${api.base}/runs/${id}/artifacts/${a.id}/content`)
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
       core.value = await loadBrowserCore(await res.arrayBuffer())
+      loadedArtifactId.value = a.id
       selected.value = core.value.manifest.functions[0]?.name
     } catch (e) {
       loadError.value = (e as Error).message
@@ -55,24 +58,32 @@ function run() {
     return
   }
   const t = performance.now()
-  const env = core.value.call(selected.value, parsed)
-  elapsedMs.value = performance.now() - t
-  outputOk.value = env.ok
-  output.value = env.ok
-    ? JSON.stringify(env.value, null, 2)
-    : `${env.error?.code}: ${env.error?.message}`
+  try {
+    const env = core.value.call(selected.value, parsed)
+    elapsedMs.value = performance.now() - t
+    outputOk.value = env.ok
+    output.value = env.ok
+      ? JSON.stringify(env.value, null, 2)
+      : `${env.error?.code}: ${env.error?.message}`
+  } catch (e) {
+    elapsedMs.value = performance.now() - t
+    outputOk.value = false
+    output.value = `core trap: ${(e as Error).message}`
+  }
 }
 </script>
 
 <template>
   <div>
-    <p class="muted">
-      <NuxtLink :to="`/runs/${id}`">← Run</NuxtLink> ·
-      <NuxtLink :to="`/runs/${id}/tests`">Tests</NuxtLink> ·
-      <NuxtLink :to="`/runs/${id}/plan`">Plan</NuxtLink>
-    </p>
-    <h1>Shared core</h1>
-    <p v-if="error" class="callout">{{ error }}</p>
+    <template v-if="!isBoard">
+      <p class="muted">
+        <NuxtLink :to="`/runs/${id}`">← Run</NuxtLink> ·
+        <NuxtLink :to="`/runs/${id}/tests`">Tests</NuxtLink> ·
+        <NuxtLink :to="`/runs/${id}/plan`">Plan</NuxtLink>
+      </p>
+      <h1>Shared core</h1>
+    </template>
+    <p v-if="error" class="callout bad" role="alert">{{ error }}</p>
     <template v-else-if="view.run">
       <p v-if="!wasmArtifact" class="muted">
         This run has no built core yet. It appears after the core stages succeed (core mode "auto"
@@ -99,7 +110,7 @@ function run() {
             function, edit the JSON request, and call it.
           </p>
         </div>
-        <div class="grid two" style="gap: 14px; align-items: start">
+        <div class="two" style="gap: 14px; align-items: start">
           <div class="panel">
             <label for="fn"><b>Function</b></label>
             <select id="fn" v-model="selected" style="display: block; margin: 6px 0 10px">

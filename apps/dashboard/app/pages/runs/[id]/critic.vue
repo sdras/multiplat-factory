@@ -3,11 +3,14 @@ import type { Verdict } from '@mpf/core/schemas'
 
 definePageMeta({ key: (route) => route.path })
 
+const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
 const { view, error } = useRunView(id)
-const note = ref('')
+const notes = reactive<Record<string, string>>({})
+const actionError = ref<string>()
+const acting = ref(false)
 
 const byTarget = computed(() => {
   const m = new Map<string, Verdict[]>()
@@ -22,10 +25,20 @@ const waiting = computed(() =>
 )
 
 async function answer(stageId: string, choice: string) {
-  await api
-    .post(`/runs/${id}/stages/${stageId}/answer`, { choice, note: note.value || undefined })
-    .catch((e) => alert((e as Error).message))
-  note.value = ''
+  if (acting.value) return
+  actionError.value = undefined
+  acting.value = true
+  try {
+    await api.post(`/runs/${id}/stages/${stageId}/answer`, {
+      choice,
+      note: notes[stageId]?.trim() || undefined,
+    })
+    notes[stageId] = ''
+  } catch (e) {
+    actionError.value = (e as Error).message
+  } finally {
+    acting.value = false
+  }
 }
 const score = (v: Verdict) =>
   `fidelity ${v.scores.fidelity} · idiomatic ${v.scores.idiomatic} · tests ${v.scores.testAdequacy} · parity docs ${v.scores.parityDocs} · build ${v.scores.buildHealth}`
@@ -33,24 +46,54 @@ const score = (v: Verdict) =>
 
 <template>
   <div>
-    <p class="muted">
-      <NuxtLink :to="`/runs/${id}`">← Run</NuxtLink> ·
-      <NuxtLink :to="`/runs/${id}/tests`">Tests</NuxtLink> ·
-      <NuxtLink :to="`/runs/${id}/plan`">Plan</NuxtLink>
-    </p>
-    <h1>Critic</h1>
-    <p v-if="error" class="callout">{{ error }}</p>
+    <template v-if="!isBoard">
+      <p class="muted">
+        <NuxtLink :to="`/runs/${id}`">← Run</NuxtLink> ·
+        <NuxtLink :to="`/runs/${id}/tests`">Tests</NuxtLink> ·
+        <NuxtLink :to="`/runs/${id}/plan`">Plan</NuxtLink>
+      </p>
+      <h1>Critic</h1>
+    </template>
+    <p v-if="error" class="callout bad" role="alert">{{ error }}</p>
+    <div v-if="actionError" class="callout bad" role="alert" style="margin-bottom: 14px">
+      <span class="lamp" />
+      <div class="body">{{ actionError }}</div>
+      <button
+        class="btn tiny"
+        type="button"
+        style="margin-left: auto"
+        @click="actionError = undefined"
+      >
+        Dismiss
+      </button>
+    </div>
     <div v-for="s in waiting" :key="s.id" class="callout" style="margin-bottom: 14px">
       <b>{{ s.target }}: the critic needs your decision.</b>
       <div class="row" style="margin-top: 8px">
-        <input v-model="note" type="text" placeholder="Optional note" style="max-width: 420px" />
-        <button class="primary" @click="answer(s.id, 'accept')">
+        <label :for="`critic-note-${s.id}`" class="sr-only">Optional note for {{ s.target }}</label>
+        <input
+          :id="`critic-note-${s.id}`"
+          v-model="notes[s.id]"
+          type="text"
+          placeholder="Optional note"
+          :disabled="acting"
+          style="max-width: 420px"
+        />
+        <button
+          type="button"
+          class="btn primary"
+          :disabled="acting"
+          @click="answer(s.id, 'accept')"
+        >
           Accept remaining findings as deviations
         </button>
-        <button @click="answer(s.id, 'reject')">Reject and cancel</button>
+        <button type="button" class="btn" :disabled="acting" @click="answer(s.id, 'reject')">
+          Reject and cancel
+        </button>
       </div>
     </div>
-    <p v-if="!view.verdicts.length && !error" class="muted">
+    <p v-if="!view.run && !error" role="status" class="muted">Loading quality review…</p>
+    <p v-else-if="!view.verdicts.length && !error" class="muted">
       No verdicts yet. The critic reviews each target after its tests run.
     </p>
     <div v-for="t in byTarget" :key="t.target" class="panel" style="margin-bottom: 14px">

@@ -69,6 +69,20 @@ export const statusCommand = defineCommand({
   },
 })
 
+function parseBudgetArg(raw: string): { budgetUsd?: number; addUsd?: number } {
+  const trimmed = raw.trim().replace(/^\$/, '')
+  if (trimmed.startsWith('+')) {
+    const addUsd = Number(trimmed.slice(1).replace(/^\$/, ''))
+    if (!Number.isFinite(addUsd) || addUsd <= 0)
+      throw new Error(`invalid budget addition "${raw}"; expected e.g. +30`)
+    return { addUsd }
+  }
+  const budgetUsd = Number(trimmed)
+  if (!Number.isFinite(budgetUsd) || budgetUsd <= 0)
+    throw new Error(`invalid budget "${raw}"; expected e.g. 60 or +30`)
+  return { budgetUsd }
+}
+
 export const resumeCommand = defineCommand({
   meta: {
     name: 'resume',
@@ -76,12 +90,15 @@ export const resumeCommand = defineCommand({
   },
   args: {
     run: { type: 'positional', description: 'Run id', required: true },
-    budget: { type: 'string', description: 'Raise the run spending cap in USD before resuming' },
+    budget: {
+      type: 'string',
+      description: 'New total cap (e.g. 60) or amount to add (e.g. +30) in USD before resuming',
+    },
   },
   async run({ args }) {
     await withDaemon(async ({ url, embedded }) => {
       const after = lastEventSeq(embedded, args.run)
-      const body = args.budget ? JSON.stringify({ budgetUsd: Number(args.budget) }) : undefined
+      const body = args.budget ? JSON.stringify(parseBudgetArg(args.budget)) : undefined
       await api(url, `/runs/${args.run}/resume`, { method: 'POST', body })
       if (!embedded) {
         log.success(`resumed ${args.run}; follow it at ${url}/runs/${args.run}`)
@@ -89,6 +106,52 @@ export const resumeCommand = defineCommand({
       }
       log.success(`resumed ${args.run}`)
       await followIfEmbedded(url, args.run, embedded, after)
+    })
+  },
+})
+
+export const budgetCommand = defineCommand({
+  meta: {
+    name: 'budget',
+    description: 'Add budget to a run (e.g. +30) or set a new total cap (e.g. 60) and resume it',
+  },
+  args: {
+    run: { type: 'positional', description: 'Run id', required: true },
+    amount: {
+      type: 'positional',
+      description: 'Amount to add (e.g. +30) or new total budget in USD (e.g. 60)',
+      required: true,
+    },
+    'no-resume': {
+      type: 'boolean',
+      description: 'Update the spending cap without automatically resuming the run',
+    },
+  },
+  async run({ args }) {
+    await withDaemon(async ({ url, embedded }) => {
+      const after = lastEventSeq(embedded, args.run)
+      const shouldResume = !args['no-resume']
+      const payload = { ...parseBudgetArg(args.amount), resume: shouldResume }
+      const res = await api<{ ok: boolean; run?: Run }>(url, `/runs/${args.run}/budget`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      const cap = res.run?.options.budgetUsd
+      const capText = cap !== undefined ? ` (limit now $${cap})` : ''
+      if (!shouldResume || res.run?.status === 'running') {
+        if (!embedded) {
+          log.success(
+            shouldResume
+              ? `updated budget for ${args.run}${capText}; follow it at ${url}/runs/${args.run}`
+              : `updated budget for ${args.run}${capText}`,
+          )
+          return
+        }
+        log.success(`updated budget for ${args.run}${capText}`)
+        if (shouldResume) await followIfEmbedded(url, args.run, embedded, after)
+        return
+      }
+      log.success(`updated budget for ${args.run}${capText}`)
     })
   },
 })
@@ -139,6 +202,81 @@ export const rerunCommand = defineCommand({
       }
       log.success(`re-running ${args.stage} and its dependents`)
       await followIfEmbedded(url, args.run, embedded, after)
+    })
+  },
+})
+
+export const pauseCommand = defineCommand({
+  meta: { name: 'pause', description: 'Pause an active run driven by the daemon' },
+  args: { run: { type: 'positional', description: 'Run id', required: true } },
+  async run({ args }) {
+    await withDaemon(async ({ url, embedded }) => {
+      if (embedded) {
+        log.error('no daemon is running; `mpf pause` requires a run driven by `mpf serve`')
+        process.exitCode = 1
+        return
+      }
+      await api(url, `/runs/${args.run}/pause`, { method: 'POST' })
+      log.success(`paused ${args.run}; resume later with \`mpf resume ${args.run}\``)
+    })
+  },
+})
+
+export const cancelCommand = defineCommand({
+  meta: { name: 'cancel', description: 'Cancel a running, paused, or waiting run' },
+  args: { run: { type: 'positional', description: 'Run id', required: true } },
+  async run({ args }) {
+    await withDaemon(async ({ url }) => {
+      await api(url, `/runs/${args.run}/cancel`, { method: 'POST' })
+      log.success(`cancelled ${args.run}`)
+    })
+  },
+})
+
+export const followCommand = defineCommand({
+  meta: { name: 'follow', description: 'Follow an active run in the terminal until it settles' },
+  args: { run: { type: 'positional', description: 'Run id', required: true } },
+  async run({ args }) {
+    await withDaemon(async ({ url, embedded }) => {
+      const snap = await api<{ run: Run; stages: Stage[]; artifacts: Artifact[] }>(
+        url,
+        `/runs/${args.run}`,
+      )
+      const settled = new Set([
+        'succeeded',
+        'partial',
+        'failed',
+        'cancelled',
+        'waiting_human',
+        'paused',
+      ])
+      if (settled.has(snap.run.status)) {
+        log.info(`run ${snap.run.id} is already ${snap.run.status}`)
+        printSummary({
+          run: snap.run,
+          stages: snap.stages,
+          artifacts: snap.artifacts,
+          tests: [],
+          verdicts: [],
+          transcripts: {},
+          partialFlows: {},
+          lastSeq: -1,
+        })
+        if (snap.run.status !== 'succeeded') process.exitCode = 1
+        return
+      }
+      if (embedded) {
+        log.error(
+          `no daemon is running; start \`mpf serve\` or run \`mpf resume ${args.run}\` to continue this run`,
+        )
+        process.exitCode = 1
+        return
+      }
+      log.info(`following ${args.run} (${url}/runs/${args.run})`)
+      const { view, interrupted } = await followRun(url, args.run)
+      if (interrupted) return
+      printSummary(view)
+      if (view.run?.status !== 'succeeded') process.exitCode = 1
     })
   },
 })

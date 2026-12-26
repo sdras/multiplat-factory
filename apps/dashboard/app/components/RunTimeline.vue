@@ -63,14 +63,19 @@ const lanes = computed<Lane[]>(() => {
     .filter((key) => groups.has(key))
     .map((key) => {
       const stages = groups.get(key)!
+      const pendingInLane = stages.filter((s) => !s.startedAt).length
+      const ghostStart = Math.min(82, pct(anchor) + 1)
+      const ghostSpan = Math.max(8, 99 - ghostStart)
+      const ghostStep = pendingInLane ? Math.min(6.5, ghostSpan / pendingInLane) : 6.5
+      const ghostWidth = Math.max(2, ghostStep - 0.5)
       let ghostSlot = 0
       const bars = stages.map<Bar>((s) => {
         const title = STAGE_CATALOG[s.kind].title
         const aria = `${title}${s.target ? ` for ${s.target}` : ''}, ${statusLabel(s.status)}`
         if (!s.startedAt) {
-          const left = Math.min(94, pct(anchor) + 1 + ghostSlot * 6.5)
+          const left = ghostStart + ghostSlot * ghostStep
           ghostSlot += 1
-          return { id: s.id, status: s.status, title, left, width: 6, ghost: true, aria }
+          return { id: s.id, status: s.status, title, left, width: ghostWidth, ghost: true, aria }
         }
         const start = new Date(s.startedAt).getTime()
         const stop = s.endedAt ? new Date(s.endedAt).getTime() : anchor

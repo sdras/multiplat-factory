@@ -3,6 +3,8 @@ import type { AppSpec, Artifact, BehaviorSpec, Run, Stage } from '@mpf/core/sche
 
 definePageMeta({ key: (route) => route.path })
 
+const { isBoard } = useDashboardStyle()
+const project = useBoardProject()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
@@ -10,6 +12,7 @@ const run = ref<Run>()
 const artifacts = ref<Artifact[]>([])
 const spec = ref<AppSpec>()
 const behaviors = ref<BehaviorSpec>()
+const loaded = ref(false)
 const error = ref<string>()
 
 const latest = (kind: Artifact['kind'], pred?: (a: Artifact) => boolean) =>
@@ -24,6 +27,11 @@ onMounted(async () => {
   try {
     const snap = await api.get<{ run: Run; stages: Stage[]; artifacts: Artifact[] }>(`/runs/${id}`)
     run.value = snap.run
+    project.value = {
+      id: snap.run.id,
+      name: projectName(snap.run.source.locator),
+      status: snap.run.status,
+    }
     artifacts.value = snap.artifacts
     const s = latest('appspec')
     const b = latest('behaviorspec')
@@ -39,6 +47,8 @@ onMounted(async () => {
     }
   } catch (e) {
     error.value = (e as Error).message
+  } finally {
+    loaded.value = true
   }
 })
 
@@ -60,8 +70,8 @@ const stepText = (step: unknown) => {
 
 <template>
   <div>
-    <div class="page-head">
-      <div>
+    <div v-if="!isBoard || spec" class="page-head">
+      <div v-if="!isBoard">
         <div class="crumbs">
           <NuxtLink :to="`/runs/${id}`" class="row" style="gap: 6px; color: var(--ink-2)"
             ><UiIcon name="arrow-left" :size="12" />Run
@@ -74,6 +84,10 @@ const stepText = (step: unknown) => {
           <h1 class="title">App spec</h1>
           <span v-if="spec" style="font-size: 16px; color: var(--ink-2)">{{ spec.name }}</span>
         </div>
+      </div>
+      <div v-else-if="spec" class="row" style="gap: 12px; align-items: baseline">
+        <strong style="font-size: 18px">{{ spec.name }}</strong>
+        <NuxtLink :to="`/runs/${id}/plan`" class="inline small">Build plan</NuxtLink>
       </div>
       <div class="grow" />
       <div v-if="spec" class="readouts">
@@ -97,10 +111,11 @@ const stepText = (step: unknown) => {
       </div>
     </div>
 
-    <div v-if="error" class="callout bad" style="margin-bottom: 16px">
+    <div v-if="error" class="callout bad" role="alert" style="margin-bottom: 16px">
       <span class="lamp" />
       <div class="body">{{ error }}</div>
     </div>
+    <p v-else-if="!loaded" role="status" class="muted">Loading app spec…</p>
     <p v-else-if="!spec" class="muted">
       No app spec yet. It appears once the "Extract app spec" stage finishes.
     </p>

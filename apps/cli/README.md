@@ -13,11 +13,11 @@ parity tests.
 
 ```bash
 npm i -g multiplat-factory   # or: npx multiplat-factory doctor
-mpf doctor                     # what toolchains are present, what each gap disables (--json)
+mpf doctor                     # what toolchains are present, what each gap disables (--json, --probe)
 mpf setup                      # install what doctor reports missing, asking before each step (--yes, --dry-run)
 mpf serve                      # the dashboard and API on http://127.0.0.1:4310 (--port, --host)
 mpf port ./my-app --to ios,android --budget 30
-mpf runs                       # runs so far; `mpf status <runId>` for one
+mpf runs                       # runs so far (--status, --limit, --json); `mpf status <runId>` for one
 ```
 
 Requires Node 22.13 or newer. The factory uses your own model credentials: Claude by default
@@ -34,11 +34,13 @@ embedded daemon for their own lifetime when `mpf serve` is not running.
 
 `mpf port <path or git URL> --to web,ios,android` creates a run, prints its dashboard link, and
 follows it in the terminal. Options: `--budget <usd>` (default 30, at most 500; the run pauses
-when it is reached), `--core auto|always|never` for the shared WASM core (`auto` declines when
-only one target is requested), `--web-framework vanilla|react|vue|svelte`, `--until <stage>`
-(pause after that stage, for example `plan`), `--yes` (skip the plan approval and fix-loop
-checkpoints), `--detach` (create the run and return), and `--fake` (a pipeline with no LLM and
-no toolchains, to exercise the factory). Without `--detach` it exits non-zero unless the run
+when it is reached), `--provider anthropic|openai|gemini|openrouter|ollama|custom`, `--model <id>`,
+`--cheap-model <id>`, `--base-url <url>`, `--core auto|always|never` for the shared WASM core
+(`auto` declines when only one target is requested), `--web-framework vanilla|react|vue|svelte`,
+`--until <stage>` (pause after that stage, for example `plan`), `--pause-before-fix` (pause before
+the first paid fix round), `--yes` (skip plan approval and fix-loop checkpoints), `--detach`
+(create the run on a running `mpf serve` daemon and return), and `--fake` (a pipeline with no LLM
+and no toolchains, to exercise the factory). Without `--detach` it exits non-zero unless the run
 succeeded or stopped where `--until` asked.
 
 Stage kinds, in order: `ingest`, `inventory`, `spec`, `behaviors`, `observe`, `plan`,
@@ -60,7 +62,10 @@ the dashboard or with the control commands:
 
 ```bash
 mpf answer <runId> <stageId> <choice> [--note "..."]   # e.g. mpf answer 01M... plan approve
-mpf resume <runId>                                      # continue a paused run, or past a --until stop
+mpf pause <runId>                                       # pause an active run driven by mpf serve
+mpf resume <runId> [--budget <usd>]                     # continue a paused run (and optionally raise cap)
+mpf cancel <runId>                                      # cancel a running, paused, or waiting run
+mpf follow <runId>                                      # attach and stream progress from mpf serve
 mpf rerun <runId> <stageId>                             # re-run one stage and everything after it
 mpf instruct <runId> <stageId> "text"                   # queue an instruction for a stage's next worker
 ```
@@ -73,13 +78,16 @@ observation screenshots, the shared core, and each target's workspace, plus `jdk
 unpack by hand for old Gradle wrappers.
 
 Toolchains are discovered (`DEVELOPER_DIR` or `xcode-select`, `JAVA_HOME`, `ANDROID_HOME`,
-Homebrew prefixes, PATH) with overrides in `~/.mpf/config.json`: `models` (`generate`, `critic`,
-`cheap`), `effort`, `budget.defaultUsd`, `concurrency`, `toolchain` (`androidHome`, `javaHome`,
+Homebrew prefixes, PATH) with overrides in `~/.mpf/config.json`: `llm` (`provider`, `baseUrl`,
+`apiKeyEnv`, `reasoning`, `headers`, `pricing`, `probe`), `models` (`generate`, `critic`, `cheap`),
+`effort`, `budget.defaultUsd`, `concurrency`, `toolchain` (`androidHome`, `javaHome`,
 `developerDir`, `maestro`, `cargo`), `server` (`host`, `port`), and `dataDir`. Environment
 variables override the file: `MPF_HOME`, `MPF_PORT`, `MPF_HOST`, `MPF_BUDGET_USD`,
-`MPF_MODEL_GENERATE`, `MPF_MODEL_CRITIC`, `MPF_MODEL_CHEAP`, `ANDROID_HOME`, `JAVA_HOME`,
-`DEVELOPER_DIR`, `MPF_ANDROID_AVD` (the emulator image to boot), and `MPF_KEEP_DEVICES=1` (leave
-the devices a run booted running).
+`MPF_LLM_PROVIDER`, `MPF_LLM_BASE_URL`, `MPF_LLM_API_KEY_ENV`, `MPF_MODEL_GENERATE`,
+`MPF_MODEL_CRITIC`, `MPF_MODEL_CHEAP`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+`OPENROUTER_API_KEY`, `MPF_LLM_API_KEY`, `ANDROID_HOME`, `JAVA_HOME`, `DEVELOPER_DIR`,
+`MPF_ANDROID_AVD` (the emulator image to boot), and `MPF_KEEP_DEVICES=1` (leave the devices a run
+booted running).
 
 Source code, the full guide with troubleshooting, the architecture, and the adapter interface for
 adding frameworks: https://github.com/sdras/multiplat-factory

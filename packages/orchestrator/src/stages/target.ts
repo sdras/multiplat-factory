@@ -57,10 +57,11 @@ function perTarget(ctx: StageContext, share: number): number {
 
 /** The cap runWorker gives a resumed worker: the same floor and share arithmetic as @mpf/analyzer. */
 function resumedWorkerCap(ctx: StageContext, budgetShare: number): number {
-  const remaining = Math.max(0, ctx.run.options.budgetUsd - ctx.run.costUsd)
+  const latest = ctx.store.getRun(ctx.run.id) ?? ctx.run
+  const remaining = Math.max(0, latest.options.budgetUsd - latest.costUsd)
   return Math.max(
     Math.min(5, remaining),
-    Math.min(remaining, ctx.run.options.budgetUsd * budgetShare),
+    Math.min(remaining, latest.options.budgetUsd * budgetShare),
   )
 }
 
@@ -356,7 +357,13 @@ export function buildStage(config: MpfConfig, deps: TargetDeps = {}): StageRunne
             readDirs: [join(ctx.run.runDir, 'source')],
             bashAllow: [...adapter.bashAllow, ...WRITE_BASH, ...READ_ONLY_BASH],
             systemPrompt: `${GENERATE_SYSTEM}\n\n# Project conventions\n${adapter.workerPrompt(tctx)}`,
-            prompt: buildFixPrompt(result.diagnostics, result.logTail, round + 1, maxRounds),
+            prompt: buildFixPrompt(
+              result.diagnostics,
+              result.logTail,
+              round + 1,
+              maxRounds,
+              ctx.takeInstructions(),
+            ),
             outputSchema: GenerateResult,
             maxTurns: 120,
             resume: sessionId,
@@ -584,6 +591,7 @@ export function testStage(config: MpfConfig, deps: TargetDeps = {}): StageRunner
               [...hardFailures].filter((h) => must.has(h)),
               round + 1,
               maxRounds,
+              ctx.takeInstructions(),
             ),
             outputSchema: GenerateResult,
             maxTurns: 120,

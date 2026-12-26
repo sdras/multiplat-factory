@@ -33,11 +33,19 @@ export interface AppDeps {
 
 const Answer = z.object({ choice: z.string().min(1), note: z.string().optional() })
 const Instruct = z.object({ text: z.string().min(1) })
-const ResumeBody = z.object({ budgetUsd: z.number().positive().max(500).optional() })
-const BudgetBody = z.object({
-  budgetUsd: z.number().positive().max(500),
-  resume: z.boolean().optional(),
+const ResumeBody = z.object({
+  budgetUsd: z.number().positive().max(500).optional(),
+  addUsd: z.number().positive().max(500).optional(),
 })
+const BudgetBody = z
+  .object({
+    budgetUsd: z.number().positive().max(500).optional(),
+    addUsd: z.number().positive().max(500).optional(),
+    resume: z.boolean().optional(),
+  })
+  .refine((d) => d.budgetUsd !== undefined || d.addUsd !== undefined, {
+    message: 'provide budgetUsd or addUsd',
+  })
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono()
@@ -116,7 +124,14 @@ export function createApp(deps: AppDeps): Hono {
 
   api.get('/stages/catalog', (c) => c.json(STAGE_CATALOG))
 
-  api.get('/runs', (c) => c.json(deps.store.listRuns(Number(c.req.query('limit') ?? 100))))
+  api.get('/runs', (c) => {
+    const runs = deps.store.listRuns(Number(c.req.query('limit') ?? 100))
+    if (c.req.query('include') === 'stages') {
+      const stages = Object.fromEntries(runs.map((r) => [r.id, deps.store.listStages(r.id)]))
+      return c.json({ runs, stages })
+    }
+    return c.json(runs)
+  })
 
   api.post('/runs', async (c) => {
     const parsed = CreateRunInput.safeParse(await c.req.json().catch(() => ({})))
@@ -183,18 +198,18 @@ export function createApp(deps: AppDeps): Hono {
     api.post(`/runs/:id/${action}`, async (c) => {
       const id = c.req.param('id')
       if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
-      let budgetUsd: number | undefined
+      let resumeOpts: { budgetUsd?: number; addUsd?: number } | undefined
       if (action === 'resume') {
         const raw = await c.req.json().catch(() => ({}))
         const parsed = ResumeBody.safeParse(raw ?? {})
         if (!parsed.success)
           return c.json({ error: 'budget must be greater than $0 and at most $500' }, 400)
-        budgetUsd = parsed.data.budgetUsd
+        resumeOpts = parsed.data
       }
       try {
         if (action === 'pause') deps.orchestrator.pause(id)
         else if (action === 'cancel') deps.orchestrator.cancel(id)
-        else runBackground(id, 'resume failed', deps.orchestrator.resume(id, { budgetUsd }))
+        else runBackground(id, 'resume failed', deps.orchestrator.resume(id, resumeOpts))
         return c.json({ ok: true, run: deps.store.getRun(id) })
       } catch (err) {
         return c.json({ error: (err as Error).message }, 409)
@@ -211,8 +226,16 @@ export function createApp(deps: AppDeps): Hono {
     if (!parsed.success)
       return c.json({ error: 'budget must be greater than $0 and at most $500' }, 400)
     try {
-      const run = deps.orchestrator.setBudget(id, parsed.data.budgetUsd)
-      if (parsed.data.resume && run.status === 'paused') {
+      const run = deps.orchestrator.setBudget(id, {
+        budgetUsd: parsed.data.budgetUsd,
+        addUsd: parsed.data.addUsd,
+      })
+      const canResumeAfterBudget =
+        run.status === 'paused' ||
+        deps.store
+          .listStages(id)
+          .some((s) => s.status === 'blocked' && s.error?.class === 'budget-exhausted')
+      if (parsed.data.resume && canResumeAfterBudget) {
         runBackground(id, 'resume failed', deps.orchestrator.resume(id))
       }
       return c.json({ ok: true, run: deps.store.getRun(id) })

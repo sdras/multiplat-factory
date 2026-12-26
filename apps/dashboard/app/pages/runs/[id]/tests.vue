@@ -122,20 +122,7 @@ const parity = computed(() => {
           <thead>
             <tr>
               <th>Target</th>
-              <th v-for="k in kinds" :key="k">
-                {{
-                  isBoard
-                    ? {
-                        build: 'Builds successfully',
-                        unit: 'Individual functions',
-                        launch: 'App opens',
-                        e2e: 'User flows',
-                        parity: 'Same results',
-                        screenshot: 'Screens & layout',
-                      }[k]
-                    : k
-                }}
-              </th>
+              <th v-for="k in kinds" :key="k">{{ k }}</th>
             </tr>
           </thead>
           <tbody>

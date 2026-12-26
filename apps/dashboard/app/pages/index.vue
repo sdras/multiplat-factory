@@ -7,27 +7,25 @@ const runs = ref<Run[]>([])
 const stagesOf = ref<Record<string, Stage[]>>({})
 const error = ref<string>()
 const loaded = ref(false)
+const loading = ref(false)
 const filter = ref<'all' | 'active' | 'needs' | 'done'>('all')
 const { now } = useClock(1000)
 let timer: ReturnType<typeof setInterval> | undefined
 
 async function load() {
+  if (loading.value) return
+  loading.value = true
   try {
-    const list = await api.get<Run[]>('/runs')
-    runs.value = list
-    error.value = undefined
-    const snaps = await Promise.all(
-      list.slice(0, 60).map((r) =>
-        api
-          .get<{ stages: Stage[] }>(`/runs/${r.id}`)
-          .then((s) => [r.id, s.stages] as const)
-          .catch(() => [r.id, [] as Stage[]] as const),
-      ),
+    const res = await api.get<{ runs: Run[]; stages: Record<string, Stage[]> }>(
+      '/runs?include=stages',
     )
-    stagesOf.value = Object.fromEntries(snaps)
+    runs.value = res.runs
+    stagesOf.value = res.stages
+    error.value = undefined
   } catch (e) {
     error.value = (e as Error).message
   } finally {
+    loading.value = false
     loaded.value = true
   }
 }
@@ -103,13 +101,20 @@ function sectors(run: Run) {
       </div>
       <div class="grow" />
       <div class="seg-group" role="group" aria-label="Filter runs">
-        <button type="button" class="seg" :class="{ on: filter === 'all' }" @click="filter = 'all'">
+        <button
+          type="button"
+          class="seg"
+          :class="{ on: filter === 'all' }"
+          :aria-pressed="filter === 'all'"
+          @click="filter = 'all'"
+        >
           All <span class="mono muted">{{ counts.all }}</span>
         </button>
         <button
           type="button"
           class="seg"
           :class="{ on: filter === 'active' }"
+          :aria-pressed="filter === 'active'"
           @click="filter = 'active'"
         >
           Active <span class="mono muted">{{ counts.active }}</span>
@@ -118,6 +123,7 @@ function sectors(run: Run) {
           type="button"
           class="seg"
           :class="{ on: filter === 'needs' }"
+          :aria-pressed="filter === 'needs'"
           @click="filter = 'needs'"
         >
           Needs you
@@ -129,6 +135,7 @@ function sectors(run: Run) {
           type="button"
           class="seg"
           :class="{ on: filter === 'done' }"
+          :aria-pressed="filter === 'done'"
           @click="filter = 'done'"
         >
           Done <span class="mono muted">{{ counts.done }}</span>
@@ -137,17 +144,17 @@ function sectors(run: Run) {
       <NuxtLink to="/runs/new" class="btn primary"><UiIcon name="plus" />New run</NuxtLink>
     </div>
 
-    <div v-if="error" class="callout bad" style="margin-bottom: 16px">
+    <div v-if="error" class="callout bad" role="alert" style="margin-bottom: 16px">
       <span class="lamp" />
       <div>
         <div class="head">Cannot reach the server</div>
-        <div class="body">{{ error }}. Start it with <code>pnpm mpf serve</code>.</div>
+        <div class="body">{{ error }}. Start it with <code>mpf serve</code>.</div>
       </div>
     </div>
 
     <div class="boxed">
       <div class="head-row strip-head">
-        <span>Status</span><span>Run</span><span>Source</span
+        <span>Status</span><span class="col-id">Run</span><span>Source</span
         ><span class="col-targets">Targets</span><span class="col-cost">Cost · cap</span
         ><span class="col-started">Started · elapsed</span><span class="col-stages">Stages</span>
       </div>
@@ -155,7 +162,7 @@ function sectors(run: Run) {
         <li v-for="r in filtered" :key="r.id">
           <NuxtLink :to="`/runs/${r.id}`" class="strip">
             <StatusLamp :status="r.status" strong />
-            <span class="row" style="gap: 8px">
+            <span class="row col-id" style="gap: 8px">
               <span class="id">{{ shortId(r.id) }}</span>
               <span v-if="r.options.fake" class="tag dashed">fake</span>
             </span>
@@ -184,8 +191,7 @@ function sectors(run: Run) {
             <span class="cell col-started">
               <span>{{ when(r.createdAt, now) }}</span>
               <span class="mono small muted tnum"
-                >{{ clock(runElapsed(r, now))
-                }}{{ ACTIVE_RUN.has(r.status) ? ' running' : '' }}</span
+                >{{ clock(runElapsed(r, now)) }}{{ r.status === 'running' ? ' running' : '' }}</span
               >
             </span>
             <span class="sectors col-stages">

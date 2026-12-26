@@ -16,7 +16,7 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
       'Copies or clones your app into an isolated workspace and detects its platform and framework.',
     whatCanGoWrong: 'The path or URL is wrong, or no adapter recognizes the project.',
     whatYouCanDo:
-      'Check the source locator. If detection is ambiguous, pick the adapter when asked.',
+      'Check the source locator and run log if detection fails or picks an unexpected adapter.',
     llm: false,
   },
   inventory: {
@@ -41,7 +41,8 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
     description:
       'Writes the list of user-observable behaviors that every port must reproduce. This becomes the test contract.',
     whatCanGoWrong: 'Behaviors may be too vague to compile into tests.',
-    whatYouCanDo: 'Edit or add behaviors on the spec page before the plan is approved.',
+    whatYouCanDo:
+      'Review the behaviors on the spec page; send an instruction and re-run this stage if a key behavior is missing.',
     llm: true,
   },
   observe: {
@@ -59,7 +60,7 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
       'Decides how each target will be built, which logic becomes a shared core, and how integrations are handled.',
     whatCanGoWrong: 'The plan may pick a deviation you do not want.',
     whatYouCanDo:
-      'Approve, reject with a comment, or edit the plan when the run pauses for review.',
+      'Approve (with an optional note for generation workers), propose a plan revision in Project chat, or reject to cancel when the run pauses for review.',
     llm: true,
   },
   'core.extract': {
@@ -67,7 +68,8 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
     description:
       'Ports the platform-independent logic into a Rust crate that compiles to one WebAssembly module used by every target.',
     whatCanGoWrong: 'Logic that secretly depends on platform APIs cannot be extracted cleanly.',
-    whatYouCanDo: 'Set core mode to "never" for this run if the core is not worth it.',
+    whatYouCanDo:
+      'Start a new run with core mode set to "never" if a shared core is not worth it for this app.',
     llm: true,
   },
   'core.vectors': {
@@ -116,7 +118,8 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
     description:
       'An independent LLM with its own context reviews fidelity, idiomatic quality, test adequacy, and documented deviations.',
     whatCanGoWrong: 'The critic may flag deviations you consider acceptable.',
-    whatYouCanDo: 'Accept a finding as a deviation and it will not be raised again.',
+    whatYouCanDo:
+      'Review findings on the critic page. If the critic escalates, accept remaining findings as deviations or reject to cancel.',
     llm: true,
   },
   fix: {
@@ -125,7 +128,7 @@ export const STAGE_CATALOG: Record<StageKind, StageInfo> = {
     whatCanGoWrong:
       'Fixes can loop; the loop is bounded and must shrink the finding set each round.',
     whatYouCanDo:
-      'When the run pauses, choose: accept as deviation, add an instruction, or abort the target.',
+      'When the run pauses on escalation, accept remaining findings as deviations (recorded in PORT.md) or reject to cancel the run.',
     llm: true,
   },
   report: {

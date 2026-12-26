@@ -22,9 +22,9 @@ async function load(refresh = false) {
 onMounted(() => load())
 
 const TARGETS = [
-  { id: 'web', name: 'web' },
+  { id: 'web', name: 'Web' },
   { id: 'ios', name: 'iOS' },
-  { id: 'android', name: 'android' },
+  { id: 'android', name: 'Android' },
 ] as const
 const available = computed(() => new Set(report.value?.availableTargets ?? []))
 const checkedAgo = computed(() => {
@@ -35,8 +35,15 @@ const checkedAgo = computed(() => {
   )
   return s < 60 ? 'just now' : `${Math.round(s / 60)} min ago`
 })
-const fixOf = (c: ToolchainReport['checks'][number]) =>
-  c.fix?.brew ?? c.fix?.apt ?? c.fix?.winget ?? c.fix?.manual
+const fixOf = (c: ToolchainReport['checks'][number]) => {
+  const fix = c.fix
+  if (!fix) return undefined
+  const os = report.value?.host.os
+  if (os === 'darwin') return fix.brew ?? fix.manual ?? fix.apt ?? fix.winget
+  if (os === 'linux') return fix.apt ?? fix.manual ?? fix.brew ?? fix.winget
+  if (os === 'win32') return fix.winget ?? fix.manual ?? fix.brew ?? fix.apt
+  return fix.manual ?? fix.brew ?? fix.apt ?? fix.winget
+}
 
 async function copy(text: string, id: string) {
   try {
@@ -91,11 +98,11 @@ async function copy(text: string, id: string) {
       </button>
     </div>
 
-    <div v-if="error" class="callout bad" style="margin-bottom: 16px">
+    <div v-if="error" class="callout bad" role="alert" style="margin-bottom: 16px">
       <span class="lamp" />
       <div>
         <div class="head">Cannot reach the server</div>
-        <div class="body">{{ error }}. Start it with <code>pnpm mpf serve</code>.</div>
+        <div class="body">{{ error }}. Start it with <code>mpf serve</code>.</div>
       </div>
     </div>
 

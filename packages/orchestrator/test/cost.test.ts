@@ -114,4 +114,112 @@ describe('cost accounting', () => {
     expect(store.getRun(run.id)?.status).toBe('paused')
     expect(store.getRun(run.id)?.costUsd).toBeCloseTo(5)
   })
+
+  it('pauses instead of blocking when a stage hits budget-exhausted, and finishes after adding budget', async () => {
+    let calls = 0
+    const okStage: StageRunner = {
+      async run() {
+        return { status: 'succeeded' }
+      },
+    }
+    const generate: StageRunner = {
+      async run(ctx) {
+        calls++
+        if (calls === 1) {
+          ctx.chargeCost(10)
+          return {
+            status: 'failed',
+            retryable: false,
+            costUsd: 10,
+            error: {
+              class: 'budget-exhausted',
+              message: 'hit worker maximum budget',
+              diagnostics: [],
+            },
+          }
+        }
+        return { status: 'succeeded', costUsd: 2 }
+      },
+    }
+    const registry: StageRunnerRegistry = {
+      ingest: okStage,
+      inventory: okStage,
+      spec: okStage,
+      behaviors: okStage,
+      observe: okStage,
+      plan: okStage,
+      generate,
+      build: okStage,
+      test: okStage,
+      critique: okStage,
+      fix: okStage,
+      report: okStage,
+    }
+    const { store, orch, run } = setup(registry, 30)
+    await orch.start(run.id)
+    expect(store.getRun(run.id)?.status).toBe('paused')
+    expect(store.getStage(run.id, 'generate:web')?.status).toBe('paused')
+    expect(store.getStage(run.id, 'build:web')?.status).toBe('pending')
+
+    await orch.resume(run.id, { addUsd: 30 })
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(60)
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'generate:web')?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'report')?.status).toBe('succeeded')
+  })
+
+  it('unblocks an already-failed run whose stage was blocked on budget-exhausted', async () => {
+    const okStage: StageRunner = {
+      async run() {
+        return { status: 'succeeded' }
+      },
+    }
+    const registry: StageRunnerRegistry = {
+      ingest: okStage,
+      inventory: okStage,
+      spec: okStage,
+      behaviors: okStage,
+      observe: okStage,
+      plan: okStage,
+      generate: okStage,
+      build: okStage,
+      test: okStage,
+      critique: okStage,
+      fix: okStage,
+      report: okStage,
+    }
+    const { store, orch, run } = setup(registry, 30)
+    const now = new Date().toISOString()
+    for (const s of store.listStages(run.id)) {
+      if (['ingest', 'inventory', 'spec', 'behaviors', 'observe', 'plan'].includes(s.id)) {
+        store.upsertStage({ ...s, status: 'succeeded', startedAt: now, endedAt: now })
+      } else if (s.id === 'generate:web') {
+        store.upsertStage({
+          ...s,
+          status: 'blocked',
+          attempt: 1,
+          startedAt: now,
+          endedAt: now,
+          error: { class: 'budget-exhausted', message: 'exceeded max budget', diagnostics: [] },
+        })
+      } else if (s.id === 'report') {
+        store.upsertStage({ ...s, status: 'succeeded', startedAt: now, endedAt: now })
+      } else {
+        store.upsertStage({
+          ...s,
+          status: 'skipped',
+          endedAt: now,
+          skipReason: 'unreachable: generate:web did not complete',
+        })
+      }
+    }
+    store.updateRun({ ...run, status: 'failed', costUsd: 29.5, summary: 'web: blocked' })
+
+    await orch.resume(run.id, { addUsd: 25 })
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(55)
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'generate:web')?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'build:web')?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'report')?.status).toBe('succeeded')
+  })
 })

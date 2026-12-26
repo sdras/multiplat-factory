@@ -10,33 +10,49 @@ const props = defineProps<{
 const emit = defineEmits<{
   action: [path: string]
   openTechnical: []
-  topup: [payload: { budgetUsd: number; resume: boolean }]
+  topup: [payload: { budgetUsd?: number; addUsd?: number; resume: boolean }]
 }>()
 const run = computed(() => props.view.run!)
 const isTerminal = computed(() => TERMINAL_RUN.has(run.value.status))
-const atBudgetCap = computed(
-  () => run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd,
+const budgetStage = computed(() =>
+  props.view.stages.find(
+    (s) =>
+      s.error?.class === 'budget-exhausted' &&
+      (s.status === 'paused' || s.status === 'blocked' || s.status === 'failed'),
+  ),
 )
-const suggestedCap = computed(() => {
-  const base = Math.max(run.value.options.budgetUsd, run.value.costUsd)
-  const next = atBudgetCap.value ? Math.ceil(base + 20) : Math.ceil(base)
-  return Math.min(500, Math.max(1, next))
-})
-const nextBudget = ref(suggestedCap.value)
-watch(suggestedCap, (val) => {
-  nextBudget.value = val
+const atBudgetCap = computed(
+  () =>
+    Boolean(budgetStage.value) ||
+    (run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd),
+)
+const shouldResumeOnTopUp = computed(
+  () => run.value.status === 'paused' || Boolean(budgetStage.value),
+)
+const baseCap = computed(() => Math.max(run.value.options.budgetUsd, run.value.costUsd))
+const headroom = computed(() => Math.max(0, Math.floor((500 - baseCap.value) * 100) / 100))
+const canShowBudgetForm = computed(
+  () => (!isTerminal.value || Boolean(budgetStage.value)) && headroom.value > 0,
+)
+const quickAdds = computed(() => [15, 30, 50].filter((d) => d <= headroom.value))
+const addAmount = ref(20)
+watch(headroom, (h) => {
+  if (h > 0 && addAmount.value > h) addAmount.value = Math.max(1, Math.floor(h))
 })
 const canTopUp = computed(
   () =>
     !props.acting &&
-    Number.isFinite(nextBudget.value) &&
-    nextBudget.value > run.value.costUsd &&
-    nextBudget.value <= 500 &&
-    (nextBudget.value !== run.value.options.budgetUsd || run.value.status === 'paused'),
+    Number.isFinite(addAmount.value) &&
+    addAmount.value > 0 &&
+    addAmount.value <= headroom.value,
 )
+function addBudget(delta: number) {
+  if (props.acting || delta <= 0 || delta > headroom.value) return
+  emit('topup', { addUsd: delta, resume: shouldResumeOnTopUp.value })
+}
 function submitTopUp() {
   if (!canTopUp.value) return
-  emit('topup', { budgetUsd: nextBudget.value, resume: run.value.status === 'paused' })
+  addBudget(addAmount.value)
 }
 const done = computed(
   () => props.view.stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length,
@@ -219,30 +235,47 @@ const statusDescription = computed(
         <p class="hint">
           {{
             atBudgetCap
-              ? 'Paused at your spending limit. Raise the limit below to resume.'
-              : 'Work stops at your run limit. Raise the limit up to $500 at any time.'
+              ? 'Paused at your spending limit. Add budget below to resume right where it stopped.'
+              : 'Work stops at your run limit. Add more budget (up to $500 total) at any time.'
           }}
         </p>
-        <form v-if="!isTerminal" class="board-budget-form" @submit.prevent="submitTopUp">
-          <label :for="`board-topup-${run.id}`" class="sr-only">New spending limit (USD)</label>
-          <input
-            :id="`board-topup-${run.id}`"
-            v-model.number="nextBudget"
-            type="number"
-            :min="Math.max(1, Math.ceil(run.costUsd * 100 + 1) / 100)"
-            max="500"
-            step="1"
-            :disabled="acting"
-          />
-          <button
-            type="submit"
-            class="btn"
-            :class="{ primary: run.status === 'paused' }"
-            :disabled="!canTopUp"
-          >
-            {{ run.status === 'paused' ? 'Raise & resume' : 'Update cap' }}
-          </button>
-        </form>
+        <div v-if="canShowBudgetForm" class="stack" style="gap: 10px">
+          <div v-if="quickAdds.length" class="row" style="gap: 6px">
+            <button
+              v-for="delta in quickAdds"
+              :key="delta"
+              type="button"
+              class="btn"
+              :class="{ primary: shouldResumeOnTopUp && delta === 30 }"
+              :disabled="acting"
+              @click="addBudget(delta)"
+            >
+              +${{ delta }}
+            </button>
+          </div>
+          <form class="board-budget-form" @submit.prevent="submitTopUp">
+            <label :for="`board-topup-${run.id}`" class="sr-only">Add budget (USD)</label>
+            <span class="mono small muted">+$</span>
+            <input
+              :id="`board-topup-${run.id}`"
+              v-model.number="addAmount"
+              type="number"
+              min="1"
+              :max="headroom"
+              step="1"
+              :disabled="acting"
+            />
+            <button
+              type="submit"
+              class="btn"
+              :class="{ primary: shouldResumeOnTopUp && !quickAdds.includes(30) }"
+              :disabled="!canTopUp"
+            >
+              {{ shouldResumeOnTopUp ? 'Add & resume' : 'Add budget' }}
+            </button>
+          </form>
+          <p v-if="canTopUp" class="hint small">New limit: {{ money(baseCap + addAmount, 0) }}</p>
+        </div>
         <div class="board-toolbar small">
           <span>Elapsed</span><span>{{ elapsed }}</span>
         </div>

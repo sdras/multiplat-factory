@@ -81,8 +81,9 @@ export const gradleCheck: CheckFn = async ({ env }) => {
         affects: ['android'],
         fix: {
           brew: 'brew install gradle',
-          apt: 'sdk install gradle (SDKMAN) or your distro package',
+          apt: 'sudo apt-get install -y gradle',
           winget: 'winget install Gradle.Gradle',
+          manual: 'sdk install gradle (SDKMAN) or your distro package',
         },
       },
     )

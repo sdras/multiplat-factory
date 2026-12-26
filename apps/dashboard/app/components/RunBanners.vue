@@ -11,14 +11,42 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   answer: [payload: { choice: string; note?: string }]
+  topup: [payload: { budgetUsd?: number; addUsd?: number; resume: boolean }]
   dismissError: []
 }>()
 
 const note = ref('')
 const confirmingReject = ref(false)
+const customAdd = ref(20)
 const api = useApi()
 
 const run = computed(() => props.view.run!)
+const budgetStage = computed(() =>
+  props.view.stages.find(
+    (s) =>
+      s.error?.class === 'budget-exhausted' &&
+      (s.status === 'paused' || s.status === 'blocked' || s.status === 'failed'),
+  ),
+)
+const needsBudget = computed(
+  () =>
+    Boolean(budgetStage.value) ||
+    (run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd),
+)
+const baseCap = computed(() => Math.max(run.value.options.budgetUsd, run.value.costUsd))
+const headroom = computed(() => Math.max(0, Math.floor((500 - baseCap.value) * 100) / 100))
+const quickAdds = computed(() => [15, 30, 50].filter((d) => d <= headroom.value))
+const canCustomAdd = computed(
+  () =>
+    !props.acting &&
+    Number.isFinite(customAdd.value) &&
+    customAdd.value > 0 &&
+    customAdd.value <= headroom.value,
+)
+function addBudget(addUsd: number) {
+  if (props.acting || addUsd <= 0 || addUsd > headroom.value) return
+  emit('topup', { addUsd, resume: true })
+}
 const pendingTitle = computed(() => {
   const s = props.view.pending?.stageId
     ? props.view.stages.find((x) => x.id === props.view.pending?.stageId)
@@ -88,6 +116,61 @@ function choose(choiceId: string) {
 </script>
 
 <template>
+  <section
+    v-if="needsBudget"
+    class="callout tall"
+    role="region"
+    aria-label="Budget limit reached"
+    style="margin-bottom: 16px"
+  >
+    <span class="lamp live" />
+    <div class="stack body-col">
+      <span class="head"
+        >Budget limit reached{{
+          budgetStage
+            ? ` · ${STAGE_CATALOG[budgetStage.kind].title}${budgetStage.target ? ` (${budgetStage.target})` : ''}`
+            : ''
+        }}</span
+      >
+      <span class="body reason">
+        Spent {{ money(run.costUsd) }} of {{ money(run.options.budgetUsd, 0) }}.
+        {{
+          headroom > 0
+            ? 'Add budget below to pick up right where work stopped.'
+            : 'This run has reached the $500 per-run ceiling.'
+        }}
+      </span>
+    </div>
+    <div v-if="headroom > 0" class="row actions">
+      <button
+        v-for="delta in quickAdds"
+        :key="delta"
+        type="button"
+        class="btn"
+        :class="{ primary: delta === 30 || (quickAdds.length === 1 && delta === quickAdds[0]) }"
+        :disabled="acting"
+        @click="addBudget(delta)"
+      >
+        +${{ delta }} &amp; resume
+      </button>
+      <form class="row" style="gap: 6px; flex-wrap: nowrap" @submit.prevent="addBudget(customAdd)">
+        <label :for="`banner-add-${id}`" class="sr-only">Custom amount to add (USD)</label>
+        <span class="mono small muted">+$</span>
+        <input
+          :id="`banner-add-${id}`"
+          v-model.number="customAdd"
+          type="number"
+          min="1"
+          :max="headroom"
+          step="1"
+          :disabled="acting"
+          style="width: 78px"
+        />
+        <button type="submit" class="btn" :disabled="!canCustomAdd">Add &amp; resume</button>
+      </form>
+    </div>
+  </section>
+
   <section
     v-if="view.pending"
     class="callout tall"

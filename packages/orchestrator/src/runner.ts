@@ -121,9 +121,14 @@ export class Orchestrator {
       throw new Error(
         `${resolved.label} has no default model for ${unset.join(', ')}: set models.${unset[0]} in ~/.mpf/config.json (or MPF_MODEL_${unset[0]!.toUpperCase()})`,
       )
+    const effort = {
+      ...this.opts.config.effort,
+      ...(input.options?.effort ? definedEntries(input.options.effort) : {}),
+    }
     const options = RunOptions.parse({
       ...parsed.options,
-      budgetUsd: parsed.options?.budgetUsd ?? this.opts.config.budget.defaultUsd,
+      budgetUsd: input.options?.budgetUsd ?? this.opts.config.budget.defaultUsd,
+      effort,
       models,
       llm,
     })
@@ -222,35 +227,89 @@ export class Orchestrator {
     live.wake?.()
   }
 
-  /** Raise a run's spending cap (up to $500) and emit the control + status events. */
-  setBudget(runId: string, budgetUsd: number): Run {
+  /** Raise a run's spending cap (by absolute `budgetUsd` or increment `addUsd`, up to $500). */
+  setBudget(runId: string, budgetOrOpts: number | { budgetUsd?: number; addUsd?: number }): Run {
     const run = this.mustRun(runId)
-    if (!Number.isFinite(budgetUsd) || budgetUsd <= run.costUsd || budgetUsd > 500) {
+    const target =
+      typeof budgetOrOpts === 'number'
+        ? budgetOrOpts
+        : budgetOrOpts.addUsd !== undefined
+          ? round(Math.max(run.options.budgetUsd, run.costUsd) + budgetOrOpts.addUsd)
+          : (budgetOrOpts.budgetUsd ?? NaN)
+    if (!Number.isFinite(target) || target <= run.costUsd || target > 500) {
       throw new Error(
         `budget must be above the amount already spent ($${run.costUsd.toFixed(2)}) and at most $500`,
       )
     }
     const updated: Run = {
       ...run,
-      options: { ...run.options, budgetUsd },
+      options: { ...run.options, budgetUsd: target },
       updatedAt: nowIso(),
     }
     this.opts.store.updateRun(updated)
-    this.emit(runId, undefined, { type: 'control', action: 'topup', payload: { budgetUsd } })
+    this.emit(runId, undefined, {
+      type: 'control',
+      action: 'topup',
+      payload: { budgetUsd: target },
+    })
     this.emit(runId, undefined, { type: 'run.status', run: updated })
     return updated
   }
 
-  resume(runId: string, opts?: { budgetUsd?: number }): Promise<void> {
-    const run =
-      opts?.budgetUsd !== undefined ? this.setBudget(runId, opts.budgetUsd) : this.mustRun(runId)
-    if (run.status !== 'paused') return this.start(runId)
+  resume(runId: string, opts?: { budgetUsd?: number; addUsd?: number }): Promise<void> {
+    const hasTopUp = opts?.budgetUsd !== undefined || opts?.addUsd !== undefined
+    const run = hasTopUp ? this.setBudget(runId, opts!) : this.mustRun(runId)
+    const stages = this.opts.store.listStages(runId)
+    const budgetBlocked = stages.filter(
+      (s) => s.status === 'blocked' && s.error?.class === 'budget-exhausted',
+    )
+    if (run.status !== 'paused' && budgetBlocked.length === 0) return this.start(runId)
     const at = nowIso()
-    for (const s of this.opts.store.listStages(runId)) {
+    let unblockedAny = false
+    for (const s of stages) {
       if (s.status === 'paused') {
-        const next = transition(s, { type: 'requeue', at })
+        const next: Stage = {
+          ...transition(s, { type: 'requeue', at }),
+          maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
+        }
         this.opts.store.upsertStage(next)
         this.emitStage(next)
+      } else if (s.status === 'blocked' && s.error?.class === 'budget-exhausted') {
+        unblockedAny = true
+        const next: Stage = {
+          ...transition(s, { type: 'requeue', at }),
+          maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
+        }
+        this.opts.store.upsertStage(next)
+        this.emitStage(next)
+      }
+    }
+    if (unblockedAny) {
+      // Downstream stages marked unreachable because of the budget-blocked stage (and report) can run again.
+      for (const s of this.opts.store.listStages(runId)) {
+        if (
+          (s.status === 'skipped' && s.skipReason?.startsWith(UNREACHABLE)) ||
+          (s.kind === 'report' && s.status !== 'pending')
+        ) {
+          const reset: Stage = {
+            ...s,
+            status: 'pending',
+            endedAt: undefined,
+            error: undefined,
+            skipReason: undefined,
+          }
+          this.opts.store.upsertStage(reset)
+          this.emitStage(reset)
+        }
+      }
+      const latest = this.mustRun(runId)
+      if (latest.summary || latest.error) {
+        this.opts.store.updateRun({
+          ...latest,
+          summary: undefined,
+          error: undefined,
+          updatedAt: at,
+        })
       }
     }
     const stoppedThere =
@@ -260,9 +319,10 @@ export class Orchestrator {
         .some((s) => s.kind === run.options.until && s.status === 'succeeded')
     if (stoppedThere) {
       // resuming past a `--until` stop clears the stop so the run can finish; a newly requested later stop stays
+      const latest = this.mustRun(runId)
       this.opts.store.updateRun({
-        ...run,
-        options: { ...run.options, until: undefined },
+        ...latest,
+        options: { ...latest.options, until: undefined },
         updatedAt: at,
       })
     }
@@ -293,7 +353,14 @@ export class Orchestrator {
     const stage = this.opts.store.getStage(runId, stageId)
     if (!stage || stage.status !== 'waiting_human')
       throw new Error(`stage ${stageId} is not waiting`)
-    if (note) this.instruct(runId, stageId, note)
+    if (note) {
+      this.instruct(runId, stageId, note)
+      if (stage.kind === 'plan' && choice !== 'reject') {
+        for (const s of this.opts.store.listStages(runId)) {
+          if (s.kind === 'generate') this.instruct(runId, s.id, note)
+        }
+      }
+    }
     this.emit(runId, stageId, {
       type: 'control',
       action: choice === 'reject' ? 'reject' : 'approve',
@@ -500,6 +567,28 @@ export class Orchestrator {
         })
         break
       case 'failed':
+        if (outcome.error.class === 'budget-exhausted') {
+          // Pause the stage and the run instead of permanently blocking downstream stages, so
+          // adding budget resumes right where work stopped.
+          next = {
+            ...current,
+            status: 'paused',
+            endedAt: end,
+            error: outcome.error,
+            costUsd: round(current.costUsd + extra),
+          }
+          this.opts.store.upsertStage(next)
+          this.emitStage(next)
+          if (extra > 0) this.addRunCost(runId, stage.id, extra, end)
+          this.log(
+            runId,
+            stage.id,
+            'warn',
+            `budget exhausted in ${stage.id}: ${outcome.error.message}; add budget to resume`,
+          )
+          this.pause(runId, 'budget exhausted')
+          return
+        }
         if (outcome.retryable === false) {
           next = {
             ...current,

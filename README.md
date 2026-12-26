@@ -85,7 +85,9 @@ mpf port fixtures/inhouse/web-vanilla-counter --to web,android --fake --yes
 | `mpf port <source> --to <targets> [options]`     | Ports a folder or git URL. Options are listed below.                                                                                                                                                     |
 | `mpf runs`                                       | Lists runs with their status, source, targets, and cost.                                                                                                                                                 |
 | `mpf status <runId>`                             | Shows one run's stages and its summary.                                                                                                                                                                  |
-| `mpf resume <runId>`                             | Continues a paused run, including one that stopped at `--until`.                                                                                                                                         |
+| `mpf pause <runId>`                              | Pauses an active run driven by `mpf serve`.                                                                                                                                                              |
+| `mpf resume <runId> [--budget <usd>]`            | Continues a paused run (including one that stopped at `--until` or hit its budget cap, optionally raising `--budget`).                                                                                   |
+| `mpf cancel <runId>`                             | Cancels a running, paused, or waiting run.                                                                                                                                                               |
 | `mpf answer <runId> <stageId> <choice> [--note]` | Answers a stage that is waiting for you. Stage ids look like `plan`, `test:android`, or `critique:ios`.                                                                                                  |
 | `mpf rerun <runId> <stageId>`                    | Runs one stage again, plus everything after it. The rerun stages get a fresh allowance of fix rounds.                                                                                                    |
 | `mpf instruct <runId> <stageId> "<text>"`        | Leaves a note for the agent session that will work on that stage next.                                                                                                                                   |
@@ -114,7 +116,7 @@ A run's stages, in order (use these names for `--until` and in stage ids): `inge
   - iOS needs macOS with Xcode, an iOS simulator, XcodeGen, and Maestro.
   - A shared core needs Rust with the `wasm32-unknown-unknown` target.
 
-  A platform whose tools are missing is skipped, and the run explain this.
+  A platform whose tools are missing is skipped, and the run explains this.
 
 iOS output can only be built on macOS. Web and Android output can be built on macOS or Linux.
 
@@ -128,7 +130,7 @@ A run can pause and wait for you at three points. Answer from the run's dashboar
 
 `--until <stage>` pauses a run after that stage. Use it to read the analysis before anything is generated (`--until plan`), or to stop after the shared core is built (`--until core.build`). `mpf resume` carries on. If the named stage is the last one, the run finishes instead of pausing.
 
-Every run has a spending cap: `--budget`, or the configured default of $30. The ceiling is $500. Cost is charged the moment an agent session returns, and the run pauses when it reaches the cap. The CLI and the dashboard cannot raise a paused run's budget yet. From a source checkout, `pnpm tsx scripts/run-control.ts <runId> resume --budget <usd>` does it. For scale: a two-screen app costs about $15 to $40 per platform, and a dozen-screen app that talks to a live backend about $100 to $150.
+Every run has a spending cap: `--budget`, or the configured default of $30. The ceiling is $500. Cost is charged the moment an agent session returns, and the run pauses when it reaches the cap. To raise the cap and continue, use the budget card on the run's dashboard page or run `mpf resume <runId> --budget <usd>`. For scale: a two-screen app costs about $15 to $40 per platform, and a dozen-screen app that talks to a live backend about $100 to $150.
 
 ## The dashboard
 

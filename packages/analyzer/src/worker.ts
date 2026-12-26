@@ -209,13 +209,15 @@ export async function runWorker(
       : opts.role === 'cheap'
         ? 'low'
         : run.options.effort.generate)
+  // Read fresh run state so mid-stage budget top-ups take effect immediately.
+  const latestRun = ctx.store.getRun(run.id) ?? run
   // A worker turn on a large prompt costs real money; never cap below a few dollars unless the run itself is nearly spent.
   // A resumed session carries a long transcript, so each turn re-reads far more context: give it a higher floor.
-  const remaining = Math.max(0, run.options.budgetUsd - run.costUsd)
+  const remaining = Math.max(0, latestRun.options.budgetUsd - latestRun.costUsd)
   const floor = opts.resume ? 5 : 3
   const maxBudgetUsd = Math.max(
     Math.min(floor, remaining),
-    Math.min(remaining, run.options.budgetUsd * opts.budgetShare),
+    Math.min(remaining, latestRun.options.budgetUsd * opts.budgetShare),
   )
   const readOnly = opts.readOnly ?? READ_ONLY_STAGES.has(ctx.stage.kind)
   const bashAllow = opts.bashAllow ?? READ_ONLY_BASH

@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -161,5 +161,44 @@ describe('Orchestrator with the fake pipeline', () => {
     await orch.resume(run.id)
     expect(store.getRun(run.id)?.status).toBe('succeeded')
     expect(store.listStages(run.id).every((s) => s.attempt <= 2)).toBe(true)
+  })
+
+  it('applies config.effort, forwards plan approval notes to generate stages, and writes fake PORT.md', async () => {
+    const store = new SqliteRunStore(':memory:')
+    const bus = new RunEventBus(store)
+    const orch = new Orchestrator({
+      store,
+      bus,
+      config: MpfConfig.parse({ effort: { generate: 'high', critic: 'medium' } }),
+      registry: fakeRegistry(0.02),
+      dataDir: mkdtempSync(join(tmpdir(), 'mpf-test-')),
+    })
+    const run = orch.createRun({
+      source: { locator: './fixture' },
+      targets: ['web'],
+      options: { checkpoints: { planApproval: true }, coreMode: 'never' },
+    })
+    expect(run.options.effort).toEqual({ generate: 'high', critic: 'medium' })
+
+    await orch.start(run.id)
+    expect(store.getRun(run.id)?.status).toBe('waiting_human')
+
+    await orch.answer(run.id, 'plan', 'approve', 'Use native navigation bars')
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+
+    const genMessages = store
+      .listAllEvents(run.id)
+      .filter((e) => e.type === 'agent.message' && e.stageId === 'generate:web')
+    expect(
+      genMessages.some(
+        (e) => e.type === 'agent.message' && e.text.includes('Use native navigation bars'),
+      ),
+    ).toBe(true)
+
+    const readme = store.listArtifacts(run.id).find((a) => a.kind === 'port-readme')
+    expect(readme).toBeDefined()
+    const abs = join(run.runDir, readme!.relPath)
+    expect(existsSync(abs)).toBe(true)
+    expect(readFileSync(abs, 'utf8')).toContain('Demo Port Report')
   })
 })

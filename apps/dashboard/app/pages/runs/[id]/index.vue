@@ -8,7 +8,7 @@ const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
-const { view, connected, error } = useRunView(id)
+const { view, connected, error, reload } = useRunView(id)
 const { now } = useClock(1000)
 const selected = ref<string>()
 const instruction = ref('')
@@ -29,25 +29,32 @@ async function openTechnical() {
 const run = computed(() => view.value.run)
 const finished = computed(() => !!run.value && TERMINAL_RUN.has(run.value.status))
 const elapsed = computed(() => (run.value ? clock(runElapsed(run.value, now.value)) : '0:00'))
-const topupBudget = ref(30)
-watch(
-  () => [run.value?.options.budgetUsd, run.value?.costUsd, run.value?.status] as const,
-  ([cap, cost, status]) => {
-    if (cap === undefined || cost === undefined) return
-    const next = status === 'paused' && cost >= cap ? Math.ceil(cost + 20) : Math.ceil(cap)
-    topupBudget.value = Math.min(500, Math.max(1, next))
-  },
-  { immediate: true },
+const budgetBlocked = computed(() =>
+  view.value.stages.some(
+    (s) =>
+      s.error?.class === 'budget-exhausted' &&
+      (s.status === 'paused' || s.status === 'blocked' || s.status === 'failed'),
+  ),
 )
+const shouldResumeOnTopUp = computed(() => run.value?.status === 'paused' || budgetBlocked.value)
+const budgetHeadroom = computed(() => {
+  if (!run.value) return 0
+  const base = Math.max(run.value.options.budgetUsd, run.value.costUsd)
+  return Math.max(0, Math.floor((500 - base) * 100) / 100)
+})
+const quickAdds = computed(() => [15, 30, 50].filter((d) => d <= budgetHeadroom.value))
+const addBudgetAmount = ref(20)
+watch(budgetHeadroom, (h) => {
+  if (h > 0 && addBudgetAmount.value > h) addBudgetAmount.value = Math.max(1, Math.floor(h))
+})
 const canTopUp = computed(
   () =>
     !!run.value &&
-    !finished.value &&
+    (!finished.value || budgetBlocked.value) &&
     !acting.value &&
-    Number.isFinite(topupBudget.value) &&
-    topupBudget.value > run.value.costUsd &&
-    topupBudget.value <= 500 &&
-    (topupBudget.value !== run.value.options.budgetUsd || run.value.status === 'paused'),
+    Number.isFinite(addBudgetAmount.value) &&
+    addBudgetAmount.value > 0 &&
+    addBudgetAmount.value <= budgetHeadroom.value,
 )
 
 /** The stage under inspection: what you clicked, else what needs you, else what is running, else the latest one. */
@@ -115,7 +122,7 @@ async function sendInstruction() {
   const ok = await act(`/stages/${current.value.id}/instruct`, { text: instruction.value.trim() })
   if (ok) instruction.value = ''
 }
-async function topup(payload: { budgetUsd: number; resume: boolean }) {
+async function topup(payload: { budgetUsd?: number; addUsd?: number; resume: boolean }) {
   await act('/budget', payload)
 }
 async function cancelRun() {
@@ -137,6 +144,9 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
         <div class="head">Cannot load this run</div>
         <div class="body">{{ error }}</div>
       </div>
+      <button class="btn tiny" type="button" style="margin-left: auto" @click="reload()">
+        Retry
+      </button>
     </div>
 
     <template v-if="run">
@@ -157,6 +167,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
             :acting="acting"
             :action-error="actionError"
             @answer="answer"
+            @topup="topup"
             @dismiss-error="actionError = undefined"
           />
         </template>
@@ -164,9 +175,12 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
       <section v-if="!isBoard" class="run-head">
         <div class="row" style="gap: 12px; align-items: baseline">
           <span class="lbl muted" style="font-size: 13px">Run</span>
-          <span class="mono" style="font-size: 24px; font-weight: 700; letter-spacing: 0.02em">{{
-            shortId(run.id)
-          }}</span>
+          <h1
+            class="mono"
+            style="font-size: 24px; font-weight: 700; letter-spacing: 0.02em; margin: 0"
+          >
+            {{ shortId(run.id) }}
+          </h1>
         </div>
         <StatusAnnunciator :status="run.status" />
         <span v-if="run.options.fake" class="tag dashed">fake</span>
@@ -184,6 +198,9 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
             <UiIcon name="arrow-right" :size="14" />
             <span style="color: var(--ink)">{{ run.targets.join(', ') }}</span>
             <span class="muted">· shared core: {{ run.options.coreMode }}</span>
+            <span v-if="!run.options.fake" class="muted mono"
+              >· {{ run.options.llm?.provider ?? 'auto' }} / {{ run.options.models.generate }}</span
+            >
           </span>
         </div>
         <div class="grow" />
@@ -242,6 +259,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
         :acting="acting"
         :action-error="actionError"
         @answer="answer"
+        @topup="topup"
         @dismiss-error="actionError = undefined"
       />
 
@@ -381,32 +399,51 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
 
             <div class="pane">
               <BudgetTape :cost="run.costUsd" :cap="run.options.budgetUsd" :breakdown="breakdown" />
-              <form
-                v-if="!finished"
-                class="row"
-                style="gap: 8px; margin-top: 8px; flex-wrap: nowrap"
-                @submit.prevent="topup({ budgetUsd: topupBudget, resume: run.status === 'paused' })"
+              <div
+                v-if="(!finished || budgetBlocked) && budgetHeadroom > 0"
+                class="stack"
+                style="gap: 8px; margin-top: 8px"
               >
-                <label :for="`deck-topup-${run.id}`" class="sr-only">New budget cap (USD)</label>
-                <input
-                  :id="`deck-topup-${run.id}`"
-                  v-model.number="topupBudget"
-                  type="number"
-                  :min="Math.max(1, Math.ceil(run.costUsd * 100 + 1) / 100)"
-                  max="500"
-                  step="1"
-                  :disabled="acting"
-                  style="width: 96px"
-                />
-                <button
-                  type="submit"
-                  class="btn"
-                  :class="{ primary: run.status === 'paused' }"
-                  :disabled="!canTopUp"
+                <div v-if="quickAdds.length" class="row" style="gap: 6px">
+                  <button
+                    v-for="delta in quickAdds"
+                    :key="delta"
+                    type="button"
+                    class="btn tiny"
+                    :class="{ primary: shouldResumeOnTopUp && delta === 30 }"
+                    :disabled="acting"
+                    @click="topup({ addUsd: delta, resume: shouldResumeOnTopUp })"
+                  >
+                    +${{ delta }}
+                  </button>
+                </div>
+                <form
+                  class="row"
+                  style="gap: 6px; flex-wrap: nowrap"
+                  @submit.prevent="topup({ addUsd: addBudgetAmount, resume: shouldResumeOnTopUp })"
                 >
-                  {{ run.status === 'paused' ? 'Raise cap & resume' : 'Update cap' }}
-                </button>
-              </form>
+                  <label :for="`deck-topup-${run.id}`" class="sr-only">Add budget (USD)</label>
+                  <span class="mono small muted">+$</span>
+                  <input
+                    :id="`deck-topup-${run.id}`"
+                    v-model.number="addBudgetAmount"
+                    type="number"
+                    min="1"
+                    :max="budgetHeadroom"
+                    step="1"
+                    :disabled="acting"
+                    style="width: 78px"
+                  />
+                  <button
+                    type="submit"
+                    class="btn"
+                    :class="{ primary: shouldResumeOnTopUp }"
+                    :disabled="!canTopUp"
+                  >
+                    {{ shouldResumeOnTopUp ? 'Add & resume' : 'Add budget' }}
+                  </button>
+                </form>
+              </div>
             </div>
 
             <div class="pane">

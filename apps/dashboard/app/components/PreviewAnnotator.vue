@@ -20,7 +20,11 @@ const text = ref('')
 const busy = ref(false)
 const error = ref('')
 const saved = ref<string[]>([])
+const confirmingClose = ref(false)
 const requestId = ref(crypto.randomUUID())
+const hasUnsaved = computed(
+  () => !props.feedback && (text.value.trim().length > 0 || marks.value.length > 0),
+)
 const url = computed(
   () =>
     `${api.base}/runs/${props.runId}/artifacts/${props.feedback?.snapshotId ?? props.artifact.id}/content`,
@@ -40,7 +44,10 @@ function point(e: PointerEvent) {
 }
 function start(e: PointerEvent) {
   if (props.feedback || e.button !== 0 || busy.value) return
-  dialog.value?.focus()
+  if (marks.value.length >= 40) {
+    error.value = 'Limit of 40 marks per note reached. Save this note or clear marks to add more.'
+    return
+  }
   surface.value!.setPointerCapture(e.pointerId)
   const p = point(e)
   active.value = { kind: tool.value, points: tool.value === 'pin' ? [p] : [p, p] }
@@ -60,9 +67,29 @@ function finish(e: PointerEvent) {
     surface.value.releasePointerCapture(e.pointerId)
 }
 function addMark(mark: ReviewMark) {
-  if (busy.value || props.feedback || marks.value.length >= 40) return
+  if (busy.value || props.feedback) return
+  if (marks.value.length >= 40) {
+    error.value = 'Limit of 40 marks per note reached. Save this note or clear marks to add more.'
+    return
+  }
   marks.value = [...marks.value, mark]
   undone.value = []
+}
+function clearMarks() {
+  if (busy.value || props.feedback) return
+  active.value = undefined
+  marks.value = []
+  undone.value = []
+  error.value = ''
+}
+function requestClose() {
+  if (busy.value) return
+  if (hasUnsaved.value && !confirmingClose.value) {
+    confirmingClose.value = true
+    return
+  }
+  confirmingClose.value = false
+  dialog.value?.close()
 }
 function undo() {
   if (busy.value || props.feedback) return
@@ -138,7 +165,13 @@ async function save(discuss = false) {
     tabindex="-1"
     @keydown="historyKey"
     @close="emit('close')"
-    @cancel="busy && $event.preventDefault()"
+    @cancel="
+      busy
+        ? $event.preventDefault()
+        : hasUnsaved && !confirmingClose
+          ? ($event.preventDefault(), (confirmingClose = true))
+          : undefined
+    "
   >
     <header class="review-dialog-head">
       <div>
@@ -149,7 +182,16 @@ async function save(discuss = false) {
           {{ runId.slice(-6) }}
         </p>
       </div>
-      <button class="btn" :disabled="busy" @click="dialog?.close()">Close</button>
+      <div class="row">
+        <template v-if="confirmingClose">
+          <span class="small muted">Discard unsaved note?</span>
+          <button type="button" class="btn danger" @click="requestClose">Discard</button>
+          <button type="button" class="btn" @click="confirmingClose = false">Keep editing</button>
+        </template>
+        <button v-else type="button" class="btn" :disabled="busy" @click="requestClose">
+          Close
+        </button>
+      </div>
     </header>
     <div class="annotation-layout">
       <div class="annotation-canvas-area">
@@ -188,11 +230,20 @@ async function save(discuss = false) {
             Redo
           </button>
           <button
+            type="button"
             class="btn"
             :disabled="busy || marks.length >= 40"
             @click="addMark({ kind: 'pin', points: [{ x: 0.5, y: 0.5 }] })"
           >
             Pin center
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :disabled="busy || (!marks.length && !active)"
+            @click="clearMarks"
+          >
+            Clear
           </button>
         </div>
         <div class="annotation-compare" :class="{ paired: comparison }">

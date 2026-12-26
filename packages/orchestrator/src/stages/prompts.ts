@@ -60,6 +60,7 @@ export function buildFixPrompt(
   logTail: string,
   round: number,
   max: number,
+  instructions: string[] = [],
 ): string {
   return [
     `The build failed (fix round ${round} of ${max}). Fix the causes below, rebuild until it passes, keep the unit tests green, and return the structured output again.`,
@@ -76,6 +77,9 @@ export function buildFixPrompt(
     '```',
     logTail.slice(-3000),
     '```',
+    ...(instructions.length
+      ? ['', 'Additional instructions from the operator:', ...instructions.map((x) => `- ${x}`)]
+      : []),
   ].join('\n')
 }
 
@@ -84,6 +88,7 @@ export function testFixPrompt(
   mustFailures: string[],
   round: number,
   max: number,
+  instructions: string[] = [],
 ): string {
   const failing = results.flatMap((r) =>
     r.cases
@@ -101,6 +106,9 @@ export function testFixPrompt(
     ...failing.slice(0, 60),
     '',
     'Automated flows locate elements by the AppSpec testId (resource id / accessibility identifier). A missing element usually means a missing or misplaced test tag. A tap that completes without effect usually means the control sits under a system window (status bar, keyboard) or another composable; check the bounds in the evidence.',
+    ...(instructions.length
+      ? ['', 'Additional instructions from the operator:', ...instructions.map((x) => `- ${x}`)]
+      : []),
   ]
     .filter((l) => l !== '')
     .join('\n')

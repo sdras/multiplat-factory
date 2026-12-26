@@ -244,23 +244,30 @@ describe('server API', () => {
     const raised = await app.request(`/api/v1/runs/${run.id}/budget`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ budgetUsd: 150 }),
+      body: JSON.stringify({ addUsd: 30 }),
     })
     expect(raised.status).toBe(200)
-    expect(store.getRun(run.id)?.options.budgetUsd).toBe(150)
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(60)
     expect(store.getRun(run.id)?.status).toBe('paused')
 
-    const resumed = await app.request(`/api/v1/runs/${run.id}/resume`, {
+    const resumed = await app.request(`/api/v1/runs/${run.id}/budget`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ budgetUsd: 200 }),
+      body: JSON.stringify({ addUsd: 40, resume: true }),
     })
     expect(resumed.status).toBe(200)
-    expect(store.getRun(run.id)?.options.budgetUsd).toBe(200)
+    expect(store.getRun(run.id)?.options.budgetUsd).toBe(100)
     for (let i = 0; i < 400 && store.getRun(run.id)?.status !== 'succeeded'; i++) {
       await new Promise((r) => setTimeout(r, 10))
     }
     expect(store.getRun(run.id)?.status).toBe('succeeded')
+
+    const overview = (await (await app.request('/api/v1/runs?include=stages')).json()) as {
+      runs: { id: string }[]
+      stages: Record<string, { id: string }[]>
+    }
+    expect(overview.runs.some((r) => r.id === run.id)).toBe(true)
+    expect(overview.stages[run.id]?.length).toBeGreaterThan(0)
   })
 
   it('keeps daemon.json isolated from embedded daemons and rejects EADDRINUSE cleanly', async () => {

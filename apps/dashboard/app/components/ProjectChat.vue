@@ -50,13 +50,17 @@ watch(
   },
   { immediate: true },
 )
+let previousFocus: HTMLElement | null = null
 watch(open, async (value) => {
   if (value) {
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     await nextTick()
     composer.value?.focus()
   } else {
     await nextTick()
-    document.querySelector<HTMLButtonElement>('[aria-controls="project-chat"]')?.focus()
+    if (previousFocus && document.contains(previousFocus)) previousFocus.focus()
+    else document.querySelector<HTMLButtonElement>('[aria-controls="project-chat"]')?.focus()
+    previousFocus = null
   }
 })
 watch(
@@ -100,6 +104,7 @@ async function inspect(entry: Extract<ReviewEntry, { kind: 'feedback' }>) {
       if (updated) comparison = { runId: review.runId.value, artifact: updated }
     }
     if (artifact) selected.value = { artifact, feedback: entry, comparison }
+    else error.value = 'Could not find the saved screenshot for this annotation.'
   } catch (e) {
     error.value = (e as Error).message
   }

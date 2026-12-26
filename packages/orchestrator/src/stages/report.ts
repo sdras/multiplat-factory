@@ -427,12 +427,18 @@ function portMarkdown(input: {
       const s = stages.get(k)
       return `- ${k}: ${s?.status ?? 'not run'}${s?.error ? ` (${s.error.message.split('\n')[0]})` : ''}${s?.skipReason ? ` (${s.skipReason})` : ''}`
     }),
-    ...testTable(tests),
+    ...(tests.length ? ['', '### Tests', '', ...testTable(tests)] : []),
     ...(product ? ['', `Product: \`${product}\``] : []),
     '',
     '## Build and test',
     '',
     ...commandBlock(docs),
+    '',
+    target === 'web'
+      ? 'To run interactively in a browser, run `npm run dev` in this folder.'
+      : target === 'ios'
+        ? 'To open interactively in Xcode, open the generated `.xcodeproj` in this folder.'
+        : 'To open interactively in Android Studio, open this workspace folder as a Gradle project.',
     '',
     ...(docs?.notes.length ? ['### Conventions', '', ...docs.notes.map((n) => `- ${n}`), ''] : []),
     '## What shipped',
@@ -536,7 +542,7 @@ function portMarkdown(input: {
     '',
     ...(core
       ? [
-          `One WebAssembly module (\`mpf_core.wasm\`, ${(core.bytes / 1024).toFixed(1)} KiB) implements ${core.functions.map((f) => `\`${f}\``).join(', ')}; this target calls it through a generated host binding instead of reimplementing the logic (see docs/ABI.md in the factory).`,
+          `One WebAssembly module (\`mpf_core.wasm\`, ${(core.bytes / 1024).toFixed(1)} KiB) implements ${core.functions.map((f) => `\`${f}\``).join(', ')}; this target calls it through a generated host binding instead of reimplementing the logic.`,
           '',
           '| Host | Vectors |',
           '|---|---|',

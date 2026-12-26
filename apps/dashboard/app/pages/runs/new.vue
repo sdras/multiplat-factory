@@ -4,8 +4,20 @@ import type { Run, ToolchainReport } from '@mpf/core/schemas'
 definePageMeta({ key: (route) => route.fullPath })
 
 type Target = 'web' | 'ios' | 'android'
+type Provider = 'auto' | 'anthropic' | 'openai' | 'gemini' | 'openrouter' | 'ollama' | 'custom'
+
+const PROVIDERS: { id: Provider; label: string }[] = [
+  { id: 'auto', label: 'Default (from config)' },
+  { id: 'anthropic', label: 'Anthropic (Claude)' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'gemini', label: 'Google Gemini' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'ollama', label: 'Ollama (local)' },
+  { id: 'custom', label: 'Custom OpenAI-compatible' },
+]
 
 const { isBoard } = useDashboardStyle()
+const project = useBoardProject()
 const route = useRoute()
 const previous = ref<Run>()
 const prefilling = ref(false)
@@ -23,6 +35,10 @@ const form = reactive({
   planApproval: true,
   beforeFixLoop: false,
   fake: false,
+  provider: 'auto' as Provider,
+  model: '',
+  cheapModel: '',
+  baseUrl: '',
 })
 const error = ref<string>()
 const busy = ref(false)
@@ -33,6 +49,11 @@ onMounted(async () => {
     try {
       const snap = await api.get<{ run: Run }>(`/runs/${encodeURIComponent(route.query.from)}`)
       previous.value = snap.run
+      project.value = {
+        id: snap.run.id,
+        name: projectName(snap.run.source.locator),
+        status: snap.run.status,
+      }
       form.locator = snap.run.source.locator
       for (const t of ['web', 'ios', 'android'] as const)
         form.targets[t] = snap.run.targets.includes(t)
@@ -40,7 +61,12 @@ onMounted(async () => {
       form.coreMode = snap.run.options.coreMode
       form.webFramework = snap.run.options.webFramework ?? 'auto'
       form.fake = snap.run.options.fake
+      form.planApproval = snap.run.options.checkpoints.planApproval
       form.beforeFixLoop = snap.run.options.checkpoints.beforeFixLoop
+      form.provider = (snap.run.options.llm?.provider as Provider | undefined) ?? 'auto'
+      form.baseUrl = snap.run.options.llm?.baseUrl ?? ''
+      form.model = snap.run.options.models?.generate ?? ''
+      form.cheapModel = snap.run.options.models?.cheap ?? ''
     } catch (e) {
       prefillError.value = `Couldn’t load the previous run: ${(e as Error).message}`
     } finally {
@@ -148,6 +174,25 @@ async function submit() {
   if (!chosen.value.length) return (error.value = 'Pick at least one target.')
   busy.value = true
   try {
+    const prevLlm = previous.value?.options.llm
+    const llmOverride =
+      form.provider !== 'auto' || form.baseUrl.trim() || prevLlm
+        ? {
+            ...(prevLlm ?? {}),
+            ...(form.provider !== 'auto' ? { provider: form.provider } : {}),
+            ...(form.baseUrl.trim() ? { baseUrl: form.baseUrl.trim() } : {}),
+          }
+        : undefined
+    const modelTrim = form.model.trim()
+    const cheapTrim = form.cheapModel.trim()
+    const modelsOverride =
+      modelTrim || cheapTrim
+        ? {
+            ...(previous.value?.options.models ?? {}),
+            ...(modelTrim ? { generate: modelTrim, critic: modelTrim } : {}),
+            ...(cheapTrim ? { cheap: cheapTrim } : {}),
+          }
+        : previous.value?.options.models
     const run = await api.post<Run>('/runs', {
       source: { locator: form.locator.trim() || './fake-source' },
       targets: chosen.value,
@@ -156,13 +201,14 @@ async function submit() {
           ? {
               parentRunId: previous.value.id,
               revisionInstructions: previous.value.options.revisionInstructions,
-              models: previous.value.options.models,
               effort: previous.value.options.effort,
               e2e: previous.value.options.e2e,
               iosMinVersion: previous.value.options.iosMinVersion,
               androidMinSdk: previous.value.options.androidMinSdk,
             }
           : {}),
+        ...(llmOverride ? { llm: llmOverride } : {}),
+        ...(modelsOverride ? { models: modelsOverride } : {}),
         coreMode: form.coreMode,
         ...(form.webFramework !== 'auto' && webChosen.value
           ? { webFramework: form.webFramework }
@@ -230,7 +276,11 @@ async function submit() {
             >
               <span class="board-toolbar"
                 ><strong>{{ boardPlatform[t.id] }}</strong
-                ><input v-model="form.targets[t.id]" type="checkbox" :disabled="disabled(t.id)"
+                ><input
+                  :checked="form.targets[t.id] && !disabled(t.id)"
+                  type="checkbox"
+                  :disabled="disabled(t.id)"
+                  @change="form.targets[t.id] = ($event.target as HTMLInputElement).checked"
               /></span>
               <span class="hint">{{ t.id === 'web' ? 'Open in a browser' : 'A native app' }}</span>
               <StatusLamp
@@ -283,15 +333,45 @@ async function submit() {
                 <option v-for="f in WEB_FRAMEWORKS" :key="f.id" :value="f.id">{{ f.label }}</option>
               </select></label
             >
+            <label
+              >Model provider<select v-model="form.provider" :disabled="form.fake">
+                <option v-for="p in PROVIDERS" :key="p.id" :value="p.id">{{ p.label }}</option>
+              </select></label
+            >
+            <label
+              >Main model <span class="hint">(optional override)</span
+              ><input
+                v-model="form.model"
+                type="text"
+                placeholder="Default for provider"
+                :disabled="form.fake"
+            /></label>
+            <label
+              >Small / chat model <span class="hint">(optional override)</span
+              ><input
+                v-model="form.cheapModel"
+                type="text"
+                placeholder="Default for provider"
+                :disabled="form.fake"
+            /></label>
+            <label v-if="form.provider === 'custom' || form.provider === 'ollama'"
+              >Server base URL<input
+                v-model="form.baseUrl"
+                type="url"
+                placeholder="http://127.0.0.1:11434/v1"
+                :disabled="form.fake"
+            /></label>
             <label class="board-check"
               ><input v-model="form.beforeFixLoop" type="checkbox" /><span
                 >Ask before each round of fixes</span
               ></label
             >
             <label class="board-check"
-              ><input v-model="form.fake" type="checkbox" /><span
-                >Demo run · no AI spending or platform tools</span
-              ></label
+              ><input
+                v-model="form.fake"
+                type="checkbox"
+                :disabled="!!health && !health.realPipeline"
+              /><span>Demo run · no AI spending or platform tools</span></label
             >
           </div>
         </details>
@@ -352,16 +432,24 @@ async function submit() {
   <div v-else>
     <div class="page-head">
       <div>
-        <h1 class="title">New run</h1>
+        <h1 class="title">{{ previous ? 'Next version' : 'New run' }}</h1>
         <p class="subtitle">
-          Point the factory at an app. It ports the app to the targets you pick and pauses where you
-          tell it to.
+          {{
+            previous
+              ? `Create a new run for ${projectName(previous.source.locator)} using its updated source.`
+              : 'Point the factory at an app. It ports the app to the targets you pick and pauses where you tell it to.'
+          }}
         </p>
       </div>
     </div>
 
     <div class="grid-hair three form-grid">
       <form class="pane" style="gap: 22px; padding: 22px 26px" @submit.prevent="submit">
+        <p v-if="prefilling" role="status" class="muted">Loading the previous run…</p>
+        <div v-if="prefillError" class="callout bad" role="alert">
+          <span class="lamp" />
+          <div class="body">{{ prefillError }}</div>
+        </div>
         <div v-if="health && !health.realPipeline" class="callout quiet">
           <span class="lamp" style="color: var(--ink-2)" />
           <div class="body">
@@ -398,10 +486,11 @@ async function submit() {
               <span class="top">
                 <span class="name">{{ t.name }}</span>
                 <input
-                  v-model="form.targets[t.id]"
+                  :checked="form.targets[t.id] && !disabled(t.id)"
                   type="checkbox"
                   :disabled="disabled(t.id)"
                   :aria-label="`Target ${t.name}`"
+                  @change="form.targets[t.id] = ($event.target as HTMLInputElement).checked"
                 />
               </span>
               <span class="desc">{{ t.desc }}</span>
@@ -502,6 +591,48 @@ async function submit() {
           </div>
         </div>
 
+        <div class="two" style="gap: 16px">
+          <div class="stack">
+            <label class="k" for="deck-provider">Model provider</label>
+            <select id="deck-provider" v-model="form.provider" :disabled="form.fake">
+              <option v-for="p in PROVIDERS" :key="p.id" :value="p.id">{{ p.label }}</option>
+            </select>
+            <template v-if="form.provider === 'custom' || form.provider === 'ollama'">
+              <label class="k" for="deck-base-url" style="margin-top: 6px">Base URL</label>
+              <input
+                id="deck-base-url"
+                v-model="form.baseUrl"
+                class="mono"
+                type="url"
+                placeholder="http://127.0.0.1:11434/v1"
+                :disabled="form.fake"
+              />
+            </template>
+          </div>
+          <div class="stack">
+            <label class="k" for="deck-model">Model override</label>
+            <input
+              id="deck-model"
+              v-model="form.model"
+              class="mono"
+              type="text"
+              placeholder="Default for provider"
+              :disabled="form.fake"
+            />
+            <label class="k" for="deck-cheap-model" style="margin-top: 6px"
+              >Small / chat model</label
+            >
+            <input
+              id="deck-cheap-model"
+              v-model="form.cheapModel"
+              class="mono"
+              type="text"
+              placeholder="Default for provider"
+              :disabled="form.fake"
+            />
+          </div>
+        </div>
+
         <div class="stack" style="gap: 10px">
           <span class="k">Checkpoints</span>
           <label class="switch"
@@ -517,10 +648,11 @@ async function submit() {
             /><span>Pause before each fix loop</span></label
           >
           <label class="switch"
-            ><input v-model="form.fake" type="checkbox" /><span
-              class="sw"
-              aria-hidden="true"
-            /><span
+            ><input
+              v-model="form.fake"
+              type="checkbox"
+              :disabled="!!health && !health.realPipeline"
+            /><span class="sw" aria-hidden="true" /><span
               >Fake run
               <span class="muted"
                 >· every stage, the live stream and the controls, with no LLM and no toolchain</span
@@ -529,14 +661,18 @@ async function submit() {
           >
         </div>
 
-        <div v-if="error" class="callout bad">
+        <div v-if="error" class="callout bad" role="alert">
           <span class="lamp" />
           <div class="body">{{ error }}</div>
         </div>
 
         <div class="row" style="gap: 14px; margin-top: auto">
-          <button class="btn primary tall" type="submit" :disabled="busy">
-            <UiIcon name="play" />Start run
+          <button
+            class="btn primary tall"
+            type="submit"
+            :disabled="busy || prefilling || !!prefillError"
+          >
+            <UiIcon name="play" />{{ busy ? 'Starting…' : 'Start run' }}
           </button>
           <span class="hint">Opens the live run as soon as it is queued.</span>
         </div>

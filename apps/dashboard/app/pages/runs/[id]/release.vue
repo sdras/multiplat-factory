@@ -86,9 +86,11 @@ watch(
   { immediate: true },
 )
 async function setChecked(item: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const nextValue = input.checked
   try {
     if (!review.state.value) {
-      checked.value[`${target.value}:${item}`] = (event.target as HTMLInputElement).checked
+      checked.value[`${target.value}:${item}`] = nextValue
       localStorage.setItem(legacyKey, JSON.stringify(checked.value))
       storageNotice.value = 'Saved in this browser until the updated server is running.'
       return
@@ -96,10 +98,11 @@ async function setChecked(item: string, event: Event) {
     await review.action('checklist', {
       target: target.value,
       item,
-      checked: (event.target as HTMLInputElement).checked,
+      checked: nextValue,
     })
     storageNotice.value = ''
   } catch {
+    input.checked = !nextValue
     storageNotice.value = 'This change could not be saved. Try again.'
   }
 }
@@ -301,7 +304,10 @@ const url = (a: Artifact) => `${api.base}/runs/${id}/artifacts/${a.id}/content`
     />
     <div v-else class="page-head">
       <h1 class="title">Release checklist</h1>
-      <NuxtLink :to="`/runs/${id}`" class="btn">Back to run</NuxtLink>
+      <div class="row">
+        <NuxtLink :to="`/runs/new?from=${id}`" class="btn">Next version</NuxtLink>
+        <NuxtLink :to="`/runs/${id}`" class="btn">Back to run</NuxtLink>
+      </div>
     </div>
     <p v-if="error" class="callout bad" role="alert">{{ error }}</p>
     <p v-else-if="!view.run" role="status">Loading release information…</p>
