@@ -7,11 +7,13 @@ const props = defineProps<{
   id: string
   view: RunView
   acting: boolean
+  workerActive?: boolean
   actionError?: string
 }>()
 const emit = defineEmits<{
   answer: [payload: { choice: string; note?: string }]
   topup: [payload: { budgetUsd?: number; addUsd?: number; resume: boolean }]
+  resume: []
   dismissError: []
 }>()
 
@@ -33,6 +35,15 @@ const needsBudget = computed(
     Boolean(budgetStage.value) ||
     (run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd),
 )
+const orphanedRunning = computed(
+  () =>
+    (run.value.status === 'running' || run.value.status === 'queued') &&
+    props.workerActive === false,
+)
+const pausedNoBudgetIssue = computed(
+  () => run.value.status === 'paused' && !needsBudget.value && !props.view.pending,
+)
+const wasInterrupted = computed(() => /interrupted|stopped/i.test(props.view.pauseReason ?? ''))
 const baseCap = computed(() => Math.max(run.value.options.budgetUsd, run.value.costUsd))
 const headroom = computed(() => Math.max(0, Math.floor((500 - baseCap.value) * 100) / 100))
 const quickAdds = computed(() => [15, 30, 50].filter((d) => d <= headroom.value))
@@ -116,6 +127,52 @@ function choose(choiceId: string) {
 </script>
 
 <template>
+  <section
+    v-if="orphanedRunning"
+    class="callout tall"
+    role="region"
+    aria-label="Worker not running"
+    style="margin-bottom: 16px"
+  >
+    <span class="lamp live" />
+    <div class="stack body-col">
+      <span class="head">Build is not actively running</span>
+      <span class="body reason">
+        No worker is currently driving this build (for example after a server restart or laptop
+        sleep). Click Resume to pick up right where it left off.
+      </span>
+    </div>
+    <div class="row actions">
+      <button type="button" class="btn primary" :disabled="acting" @click="emit('resume')">
+        <UiIcon name="play" />Resume build
+      </button>
+    </div>
+  </section>
+
+  <section
+    v-else-if="pausedNoBudgetIssue"
+    class="callout tall"
+    role="region"
+    aria-label="Build paused"
+    style="margin-bottom: 16px"
+  >
+    <span class="lamp" />
+    <div class="stack body-col">
+      <span class="head">{{ wasInterrupted ? 'Build interrupted' : 'Build paused' }}</span>
+      <span class="body reason">
+        {{
+          view.pauseReason ||
+          'This build is paused and not spending budget. Resume whenever you are ready.'
+        }}
+      </span>
+    </div>
+    <div class="row actions">
+      <button type="button" class="btn primary" :disabled="acting" @click="emit('resume')">
+        <UiIcon name="play" />Resume build
+      </button>
+    </div>
+  </section>
+
   <section
     v-if="needsBudget"
     class="callout tall"

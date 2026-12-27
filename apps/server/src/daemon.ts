@@ -102,6 +102,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     dataDir,
     registry: (run: Run) => (run.options.fake ? fake : real),
   })
+  await orchestrator.reconcileInterrupted()
   const app = createApp({
     orchestrator,
     store,

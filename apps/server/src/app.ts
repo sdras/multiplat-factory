@@ -128,7 +128,8 @@ export function createApp(deps: AppDeps): Hono {
     const runs = deps.store.listRuns(Number(c.req.query('limit') ?? 100))
     if (c.req.query('include') === 'stages') {
       const stages = Object.fromEntries(runs.map((r) => [r.id, deps.store.listStages(r.id)]))
-      return c.json({ runs, stages })
+      const activeIds = runs.filter((r) => deps.orchestrator.isActive(r.id)).map((r) => r.id)
+      return c.json({ runs, stages, activeIds })
     }
     return c.json(runs)
   })
@@ -159,6 +160,7 @@ export function createApp(deps: AppDeps): Hono {
       run,
       stages: deps.store.listStages(run.id),
       artifacts: deps.store.listArtifacts(run.id),
+      active: deps.orchestrator.isActive(run.id),
     })
   })
 
@@ -182,8 +184,14 @@ export function createApp(deps: AppDeps): Hono {
       const unsubscribe = deps.bus.subscribe(id, (e) => {
         queue.push(send(e))
       })
+      const sendHeartbeat = () =>
+        stream.writeSSE({
+          event: 'ping',
+          data: JSON.stringify({ ts: Date.now(), active: deps.orchestrator.isActive(id) }),
+        })
+      await sendHeartbeat()
       const ping = setInterval(() => {
-        void stream.writeSSE({ event: 'ping', data: String(Date.now()) })
+        void sendHeartbeat()
       }, 15_000)
       await new Promise<void>((resolve) => {
         stream.onAbort(() => resolve())

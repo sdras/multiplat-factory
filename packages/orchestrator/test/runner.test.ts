@@ -201,4 +201,39 @@ describe('Orchestrator with the fake pipeline', () => {
     expect(existsSync(abs)).toBe(true)
     expect(readFileSync(abs, 'utf8')).toContain('Demo Port Report')
   })
+
+  it('reconciles orphaned running runs on startup and lets them resume even at maxAttempts', async () => {
+    const store = new SqliteRunStore(':memory:')
+    const bus = new RunEventBus(store)
+    const dataDir = mkdtempSync(join(tmpdir(), 'mpf-reconcile-'))
+    const orch = new Orchestrator({
+      store,
+      bus,
+      config: MpfConfig.parse({}),
+      registry: fakeRegistry(0.02),
+      dataDir,
+    })
+    const run = orch.createRun({
+      source: { locator: './fixture' },
+      targets: ['web'],
+      options: { checkpoints: { planApproval: false }, coreMode: 'never' },
+    })
+    // Simulate a previous daemon that stopped mid-stage on its last attempt.
+    store.updateRun({ ...run, status: 'running' })
+    const ingest = store.getStage(run.id, 'ingest')!
+    store.upsertStage({ ...ingest, status: 'running', attempt: ingest.maxAttempts })
+    expect(orch.isActive(run.id)).toBe(false)
+
+    const reconciled = await orch.reconcileInterrupted()
+    expect(reconciled).toEqual([run.id])
+    expect(store.getRun(run.id)?.status).toBe('paused')
+    expect(store.getStage(run.id, 'ingest')?.status).toBe('paused')
+
+    const view = applyEvents(emptyView(), store.listAllEvents(run.id))
+    expect(view.pauseReason).toContain('Interrupted when the server stopped')
+
+    await orch.resume(run.id)
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+    expect(orch.isActive(run.id)).toBe(false)
+  })
 })

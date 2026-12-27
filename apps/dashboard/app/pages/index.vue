@@ -5,6 +5,7 @@ const { isBoard } = useDashboardStyle()
 const api = useApi()
 const runs = ref<Run[]>([])
 const stagesOf = ref<Record<string, Stage[]>>({})
+const activeIds = ref<string[]>([])
 const error = ref<string>()
 const loaded = ref(false)
 const loading = ref(false)
@@ -16,11 +17,14 @@ async function load() {
   if (loading.value) return
   loading.value = true
   try {
-    const res = await api.get<{ runs: Run[]; stages: Record<string, Stage[]> }>(
-      '/runs?include=stages',
-    )
+    const res = await api.get<{
+      runs: Run[]
+      stages: Record<string, Stage[]>
+      activeIds?: string[]
+    }>('/runs?include=stages')
     runs.value = res.runs
     stagesOf.value = res.stages
+    activeIds.value = res.activeIds ?? []
     error.value = undefined
   } catch (e) {
     error.value = (e as Error).message
@@ -90,6 +94,7 @@ function sectors(run: Run) {
     v-if="isBoard"
     :runs="runs"
     :stages-of="stagesOf"
+    :active-ids="activeIds"
     :loaded="loaded"
     :error="error"
   />

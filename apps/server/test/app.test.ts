@@ -265,9 +265,16 @@ describe('server API', () => {
     const overview = (await (await app.request('/api/v1/runs?include=stages')).json()) as {
       runs: { id: string }[]
       stages: Record<string, { id: string }[]>
+      activeIds: string[]
     }
     expect(overview.runs.some((r) => r.id === run.id)).toBe(true)
     expect(overview.stages[run.id]?.length).toBeGreaterThan(0)
+    expect(overview.activeIds).toEqual([])
+
+    const detail = (await (await app.request(`/api/v1/runs/${run.id}`)).json()) as {
+      active: boolean
+    }
+    expect(detail.active).toBe(false)
   })
 
   it('keeps daemon.json isolated from embedded daemons and rejects EADDRINUSE cleanly', async () => {

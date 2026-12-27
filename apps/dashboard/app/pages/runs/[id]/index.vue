@@ -8,7 +8,7 @@ const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
-const { view, connected, error, reload } = useRunView(id)
+const { view, connected, workerActive, lastEventAt, error, reload } = useRunView(id)
 const { now } = useClock(1000)
 const selected = ref<string>()
 const instruction = ref('')
@@ -82,8 +82,22 @@ const breakdown = computed(() => {
   return [...sums].filter(([, v]) => v > 0).map(([label, value]) => ({ label, value }))
 })
 
-const canPause = computed(() => run.value?.status === 'running')
-const canResume = computed(() => run.value?.status === 'paused')
+const isOrphaned = computed(
+  () =>
+    !!run.value &&
+    (run.value.status === 'running' || run.value.status === 'queued') &&
+    !workerActive.value,
+)
+const canPause = computed(() => run.value?.status === 'running' && workerActive.value)
+const canResume = computed(() => run.value?.status === 'paused' || isOrphaned.value)
+const deckActivity = computed(() => {
+  if (!connected.value) return { status: 'warn', label: 'reconnecting' }
+  if (isOrphaned.value) return { status: 'warn', label: 'worker stopped' }
+  if (run.value?.status === 'running' && workerActive.value) {
+    return { status: 'running', label: `active · ${relativeAge(lastEventAt.value, now.value)}` }
+  }
+  return { status: 'ok', label: 'stream live' }
+})
 const canCancel = computed(() =>
   ['running', 'paused', 'waiting_human', 'queued'].includes(run.value?.status ?? ''),
 )
@@ -154,6 +168,8 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
         v-if="isBoard"
         :view="view"
         :connected="connected"
+        :worker-active="workerActive"
+        :last-event-at="lastEventAt"
         :elapsed="elapsed"
         :acting="acting"
         @action="act($event)"
@@ -165,9 +181,11 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
             :id="id"
             :view="view"
             :acting="acting"
+            :worker-active="workerActive"
             :action-error="actionError"
             @answer="answer"
             @topup="topup"
+            @resume="act('/resume')"
             @dismiss-error="actionError = undefined"
           />
         </template>
@@ -216,10 +234,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
           <span class="lbl muted" style="font-size: 12px">{{ finished ? 'Took' : 'Elapsed' }}</span>
           <span class="mono tnum" style="font-size: 22px; font-weight: 700">{{ elapsed }}</span>
         </div>
-        <StatusLamp
-          :status="connected ? 'ok' : 'warn'"
-          :label="connected ? 'stream live' : 'reconnecting'"
-        />
+        <StatusLamp :status="deckActivity.status" :label="deckActivity.label" />
         <div class="row" style="gap: 8px">
           <button class="btn" type="button" :disabled="!canPause || acting" @click="act('/pause')">
             <UiIcon name="pause" />Pause
@@ -257,9 +272,11 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
         :id="id"
         :view="view"
         :acting="acting"
+        :worker-active="workerActive"
         :action-error="actionError"
         @answer="answer"
         @topup="topup"
+        @resume="act('/resume')"
         @dismiss-error="actionError = undefined"
       />
 

@@ -88,7 +88,7 @@ export function boardSummary(run: Run, stages: Stage[]): string {
     )
     return parts.length ? parts.join(' ') : run.summary
   }
-  const done = stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length
+  const done = stages.filter(isStageComplete).length
   const live =
     stages.find((s) => s.status === 'running') ?? stages.find((s) => s.status === 'waiting_human')
   if (live) {

@@ -152,6 +152,59 @@ export class Orchestrator {
     return run
   }
 
+  /** True when this orchestrator process is actively driving the run right now. */
+  isActive(runId: string): boolean {
+    return Boolean(this.live.get(runId)?.loop)
+  }
+
+  /**
+   * Pause runs left `running` or `queued` by a stopped/restarted process when no other live
+   * process holds their driver lock, so the UI never shows a dead run as actively running.
+   */
+  async reconcileInterrupted(): Promise<string[]> {
+    const reconciled: string[] = []
+    const lockDir = join(this.opts.dataDir ?? mpfHome(), 'locks')
+    for (const run of this.opts.store.listRuns(500)) {
+      if (run.status !== 'running' && run.status !== 'queued') continue
+      if (this.isActive(run.id)) continue
+      let release: (() => void) | undefined
+      try {
+        release = await acquireLaneLock(`run-${run.id}`, {
+          dir: lockDir,
+          maxWaitMs: 1,
+          pollMs: 1,
+          log: () => {},
+        })
+      } catch {
+        // Another live process is actively driving this run; leave it alone.
+        continue
+      }
+      try {
+        const at = nowIso()
+        for (const s of this.opts.store.listStages(run.id)) {
+          if (s.status === 'running' || s.status === 'queued') {
+            const next = transition(s, { type: 'pause', at })
+            this.opts.store.upsertStage(next)
+            this.emitStage(next)
+          }
+        }
+        this.setRunStatus(run.id, 'paused')
+        const reason =
+          'Interrupted when the server stopped. Click Resume to pick up where it left off.'
+        this.emit(run.id, undefined, {
+          type: 'control',
+          action: 'pause',
+          payload: { reason },
+        })
+        this.log(run.id, undefined, 'warn', reason)
+        reconciled.push(run.id)
+      } finally {
+        release()
+      }
+    }
+    return reconciled
+  }
+
   /** Starts (or resumes) the scheduling loop. Resolves when the run settles (terminal, paused, or waiting). */
   start(runId: string): Promise<void> {
     const live = this.ensureLive(runId)
@@ -194,13 +247,16 @@ export class Orchestrator {
       const at = nowIso()
       for (const s of this.opts.store.listStages(runId)) {
         if (s.status === 'running' && !live.controllers.has(s.id)) {
-          const next = transition(s, { type: 'requeue', at })
+          const next: Stage = {
+            ...transition(s, { type: 'requeue', at }),
+            maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
+          }
           this.opts.store.upsertStage(next)
           this.emitStage(next)
           this.emit(runId, s.id, {
             type: 'log',
             level: 'warn',
-            message: `${s.id} was interrupted by a stopped process; requeued (attempt ${s.attempt} stays counted)`,
+            message: `${s.id} was interrupted by a stopped process; requeued`,
           })
         }
       }

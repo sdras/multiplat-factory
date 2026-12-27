@@ -27,6 +27,10 @@ export interface RunView {
    * e2e result for that target, so each fix round starts clean.
    */
   partialFlows: Record<string, string[]>
+  /** Most recent pause reason from a control event while the run is paused. */
+  pauseReason?: string
+  /** Timestamp of the most recent event applied to this view. */
+  lastEventAt?: string
   lastSeq: number
 }
 
@@ -50,10 +54,11 @@ export function emptyView(): RunView {
 
 export function applyEvent(view: RunView, e: Event): RunView {
   if (e.seq <= view.lastSeq) return view
-  const next: RunView = { ...view, lastSeq: e.seq }
+  const next: RunView = { ...view, lastSeq: e.seq, lastEventAt: e.ts }
   switch (e.type) {
     case 'run.status':
       next.run = e.run
+      if (e.run.status !== 'paused') next.pauseReason = undefined
       break
     case 'stage.status': {
       const i = next.stages.findIndex((s) => s.id === e.stage.id)
@@ -124,6 +129,14 @@ export function applyEvent(view: RunView, e: Event): RunView {
       }
       break
     }
+    case 'control':
+      if (e.action === 'pause') {
+        const reason = e.payload?.reason
+        next.pauseReason = typeof reason === 'string' && reason.trim() ? reason.trim() : undefined
+      } else if (e.action === 'resume' || e.action === 'cancel' || e.action === 'approve') {
+        next.pauseReason = undefined
+      }
+      break
     default:
       break
   }

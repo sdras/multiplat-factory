@@ -3,9 +3,22 @@ import type { Run, Stage } from '@mpf/core/schemas'
 const props = defineProps<{
   runs: Run[]
   stagesOf: Record<string, Stage[]>
+  activeIds?: string[]
   loaded: boolean
   error?: string
 }>()
+const activeSet = computed(() => new Set(props.activeIds ?? []))
+const { now } = useClock(15_000)
+function isOrphaned(run: Run) {
+  return (run.status === 'running' || run.status === 'queued') && !activeSet.value.has(run.id)
+}
+function cardStatus(run: Run) {
+  if (isOrphaned(run)) return { status: 'paused', label: 'Stopped · needs resume' }
+  if (run.status === 'running') {
+    return { status: 'running', label: `Working · ${relativeAge(run.updatedAt, now.value)}` }
+  }
+  return { status: run.status, label: boardStatus[run.status] }
+}
 const filter = ref('all')
 const groups = computed(() =>
   groupProjects(props.runs).filter(
@@ -19,10 +32,7 @@ const groups = computed(() =>
 function completion(id: string) {
   const stages = props.stagesOf[id] ?? []
   return stages.length
-    ? Math.round(
-        (stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length / stages.length) *
-          100,
-      )
+    ? Math.round((stages.filter(isStageComplete).length / stages.length) * 100)
     : 0
 }
 </script>
@@ -65,7 +75,10 @@ function completion(id: string) {
     <article v-for="p in groups" :key="p.source" class="board-card board-project">
       <div class="board-toolbar">
         <span class="board-monogram">{{ p.name.slice(0, 1).toUpperCase() }}</span
-        ><StatusLamp :status="p.history[0]!.status" :label="boardStatus[p.history[0]!.status]" />
+        ><StatusLamp
+          :status="cardStatus(p.history[0]!).status"
+          :label="cardStatus(p.history[0]!).label"
+        />
       </div>
       <h2>
         <NuxtLink :to="`/runs/${p.history[0]!.id}`">{{ p.name }}</NuxtLink>

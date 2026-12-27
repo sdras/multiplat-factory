@@ -57,6 +57,19 @@ export function when(iso: string, now = Date.now()): string {
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
 }
 
+/** Short relative age ("just now", "18s ago", "4m ago", "2h ago", "3d ago"). */
+export function relativeAge(iso: string | undefined, now: number): string {
+  if (!iso) return 'unknown'
+  const sec = Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000))
+  if (sec < 10) return 'just now'
+  if (sec < 60) return `${sec}s ago`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m ago`
+  const hr = Math.floor(min / 60)
+  if (hr < 24) return `${hr}h ago`
+  return `${Math.floor(hr / 24)}d ago`
+}
+
 export function runElapsed(run: Run, now: number): number {
   const start = new Date(run.createdAt).getTime()
   const end = TERMINAL_RUN.has(run.status) ? new Date(run.updatedAt).getTime() : now
@@ -89,6 +102,16 @@ export const LANE_TITLES: Record<string, string> = {
   finish: 'Finish',
 }
 
+/** True when a stage was skipped only because an earlier dependency failed or blocked. */
+export function isUnreachableStage(stage: Stage): boolean {
+  return stage.status === 'skipped' && Boolean(stage.skipReason?.startsWith('unreachable:'))
+}
+
+/** True when a stage actually finished (succeeded, or intentionally skipped — never unreachable). */
+export function isStageComplete(stage: Stage): boolean {
+  return stage.status === 'succeeded' || (stage.status === 'skipped' && !isUnreachableStage(stage))
+}
+
 /** Collapses a group of stages to the one status that matters for a glance. */
 export function groupStatus(stages: Stage[]): StageStatus {
   if (!stages.length) return 'pending'
@@ -98,8 +121,9 @@ export function groupStatus(stages: Stage[]): StageStatus {
   if (has('running')) return 'running'
   if (has('paused')) return 'paused'
   if (has('cancelled')) return 'cancelled'
+  if (stages.some(isUnreachableStage)) return 'blocked'
   if (stages.every((x) => x.status === 'skipped')) return 'skipped'
-  if (stages.every((x) => x.status === 'succeeded' || x.status === 'skipped')) return 'succeeded'
+  if (stages.every(isStageComplete)) return 'succeeded'
   return 'pending'
 }
 

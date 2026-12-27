@@ -45,6 +45,7 @@ Rules:
 - \`core\`: decide whether the pure logic should become one shared WebAssembly core. Follow the coreMode instruction when it is always or never; in auto mode weigh the deterministic candidacy assessment you are given and explain if you disagree. List the functions with JSON input/output schemas.
 - \`testPlan.e2e\` includes every must-behavior id. \`testPlan.parity\` lists the logic units that get golden-vector tests.
 - \`deviations\` are honest: anything the target cannot reproduce or should do differently, with why.
+- Keep \`layout\`, \`stateStrategy\`, \`core.rationale\`, and each screen's \`notes\` concise and plain-spoken (1–2 short sentences each, written for a human scanning the build plan).
 - \`estimate\` is rough (stages, USD, minutes). \`questionsForHuman\` lists decisions only the app owner can make.`
 
 export function specPrompt(

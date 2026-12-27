@@ -4,6 +4,8 @@ import type { Stage } from '@mpf/core/schemas'
 const props = defineProps<{
   view: RunView
   connected: boolean
+  workerActive: boolean
+  lastEventAt?: string
   elapsed: string
   acting?: boolean
 }>()
@@ -54,9 +56,7 @@ function submitTopUp() {
   if (!canTopUp.value) return
   addBudget(addAmount.value)
 }
-const done = computed(
-  () => props.view.stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length,
-)
+const done = computed(() => props.view.stages.filter(isStageComplete).length)
 const latest = computed(
   () =>
     props.view.stages.find((s) => s.status === 'running') ??
@@ -68,7 +68,7 @@ const lanes = computed(() =>
     return {
       target,
       stages,
-      done: stages.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length,
+      done: stages.filter(isStageComplete).length,
       status: groupStatus(stages),
     }
   }),
@@ -94,17 +94,40 @@ const LANE_LABELS: Record<string, string> = {
 }
 type StepState = 'done' | 'live' | 'needs' | 'bad' | 'next'
 function stepState(s: Stage): StepState {
-  if (s.status === 'succeeded' || s.status === 'skipped') return 'done'
+  if (isUnreachableStage(s)) return 'bad'
+  if (isStageComplete(s)) return 'done'
   if (s.status === 'running') return 'live'
   if (s.status === 'waiting_human' || s.status === 'paused') return 'needs'
   if (s.status === 'failed' || s.status === 'blocked' || s.status === 'cancelled') return 'bad'
   return 'next'
 }
 function stepNote(s: Stage): string {
-  const note = STEP_LABELS[s.status] ?? statusLabel(s.status)
+  const note = isUnreachableStage(s)
+    ? 'Blocked upstream'
+    : (STEP_LABELS[s.status] ?? statusLabel(s.status))
   return s.costUsd > 0 ? `${note} · ${money(s.costUsd)}` : note
 }
-const { now } = useClock(30_000)
+const { now } = useClock(5_000)
+const isOrphaned = computed(
+  () => (run.value.status === 'running' || run.value.status === 'queued') && !props.workerActive,
+)
+const lastEventAgeSec = computed(() => {
+  if (!props.lastEventAt) return undefined
+  return Math.max(0, Math.floor((now.value - new Date(props.lastEventAt).getTime()) / 1000))
+})
+const activityIndicator = computed(() => {
+  if (!props.connected) return { status: 'warn', label: 'Reconnecting to server…' }
+  if (run.value.status === 'running' || run.value.status === 'queued') {
+    if (!props.workerActive) return { status: 'warn', label: 'Worker not running' }
+    const age = relativeAge(props.lastEventAt, now.value)
+    if (lastEventAgeSec.value !== undefined && lastEventAgeSec.value >= 120) {
+      return { status: 'running', label: `Working · waiting on model (${age})` }
+    }
+    return { status: 'running', label: `Working · last update ${age}` }
+  }
+  if (run.value.status === 'paused') return { status: 'paused', label: 'Stopped · not spending' }
+  return { status: 'ok', label: 'Server connected' }
+})
 /** The last things that happened, newest first, read off the stages' own timestamps so no log needs opening. */
 const activity = computed(() =>
   props.view.stages
@@ -119,21 +142,24 @@ const activity = computed(() =>
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 5),
 )
-const statusDescription = computed(
-  () =>
-    ({
-      queued: 'Waiting to start. Progress will appear here when the run begins.',
-      running: 'The port is running. You can follow each platform below or pause the run.',
-      succeeded:
-        'The build is complete. Review the test results and any reported differences before publishing.',
-      partial: 'Some platforms did not finish. Review their results and the details below.',
-      failed:
-        'The run stopped because a step failed. Open the details below to review the error and available controls.',
-      waiting_human: 'The run needs your input. Review the request below to continue.',
-      paused: 'The run is paused. You can resume it when you’re ready.',
-      cancelled: 'The run was cancelled. Its results and logs are still available below.',
-    })[run.value.status],
-)
+const statusDescription = computed(() => {
+  if (isOrphaned.value) {
+    return 'No worker is currently driving this build. Resume it below to pick up where it stopped.'
+  }
+  return {
+    queued: 'Waiting to start. Progress will appear here when the run begins.',
+    running:
+      'The factory is actively working on this build. You can follow each platform below or pause anytime.',
+    succeeded:
+      'The build is complete. Review the test results and any reported differences before publishing.',
+    partial: 'Some platforms did not finish. Review their results and the details below.',
+    failed:
+      'The run stopped because a step failed. Open the details below to review the error and available controls.',
+    waiting_human: 'The run needs your input. Review the request below to continue.',
+    paused: 'The build is paused and not running. Click Resume whenever you’re ready to continue.',
+    cancelled: 'The run was cancelled. Its results and logs are still available below.',
+  }[run.value.status]
+})
 </script>
 <template>
   <BoardHero
@@ -143,18 +169,15 @@ const statusDescription = computed(
   />
   <div class="board-toolbar board-run-toolbar">
     <div class="row">
-      <StatusLamp :status="run.status" :label="boardStatus[run.status]" /><span
-        v-if="run.options.fake"
-        class="tag"
-        >Demo run</span
-      ><StatusLamp
-        :status="connected ? 'ok' : 'warn'"
-        :label="connected ? 'Live updates' : 'Reconnecting'"
-      />
+      <StatusLamp
+        :status="isOrphaned ? 'paused' : run.status"
+        :label="isOrphaned ? 'Not running' : boardStatus[run.status]"
+      /><span v-if="run.options.fake" class="tag">Demo run</span
+      ><StatusLamp :status="activityIndicator.status" :label="activityIndicator.label" />
     </div>
     <div class="row">
       <button
-        v-if="run.status === 'running'"
+        v-if="run.status === 'running' && workerActive"
         class="btn"
         type="button"
         :disabled="acting"
@@ -162,15 +185,18 @@ const statusDescription = computed(
       >
         <UiIcon name="pause" />Pause</button
       ><button
-        v-if="run.status === 'paused'"
-        class="btn"
+        v-if="run.status === 'paused' || isOrphaned"
+        class="btn primary"
         type="button"
         :disabled="acting"
         @click="emit('action', '/resume')"
       >
         <UiIcon name="play" />Resume</button
       ><NuxtLink :to="`/runs/${run.id}/tests`" class="btn">Tests &amp; previews</NuxtLink
-      ><NuxtLink :to="`/runs/${run.id}/release`" class="btn primary"
+      ><NuxtLink
+        :to="`/runs/${run.id}/release`"
+        class="btn"
+        :class="{ primary: run.status === 'succeeded' || run.status === 'partial' }"
         >Release checklist<UiIcon name="arrow-right"
       /></NuxtLink>
     </div>
