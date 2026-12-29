@@ -99,7 +99,7 @@ describe('cost accounting', () => {
     expect(store.getRun(run.id)?.costUsd).toBeCloseTo(2)
   })
 
-  it('pauses the run the moment a charge reaches the budget', async () => {
+  it("pauses the run the moment a charge reaches the budget, keeping the paying stage's work", async () => {
     let afterCharge: string | undefined
     const ingest: StageRunner = {
       async run(ctx) {
@@ -110,9 +110,17 @@ describe('cost accounting', () => {
     }
     const { store, orch, run } = setup({ ingest }, 4)
     await orch.start(run.id)
-    expect(afterCharge).toBe('aborted')
+    // The stage that paid is not aborted: its work is done and kept, so a top-up does not buy it
+    // twice. Nothing else starts until budget is added.
+    expect(afterCharge).toBe('live')
+    expect(store.getStage(run.id, 'ingest')?.status).toBe('succeeded')
+    expect(store.getStage(run.id, 'ingest')?.costUsd).toBeCloseTo(5)
     expect(store.getRun(run.id)?.status).toBe('paused')
     expect(store.getRun(run.id)?.costUsd).toBeCloseTo(5)
+    expect(
+      store.listStages(run.id).filter((s) => s.id !== 'ingest' && s.status !== 'pending'),
+    ).toEqual([])
+    expect(() => orch.resume(run.id)).toThrow(/add budget to resume/)
   })
 
   it('pauses instead of blocking when a stage hits budget-exhausted, and finishes after adding budget', async () => {
@@ -221,5 +229,31 @@ describe('cost accounting', () => {
     expect(store.getStage(run.id, 'generate:web')?.status).toBe('succeeded')
     expect(store.getStage(run.id, 'build:web')?.status).toBe('succeeded')
     expect(store.getStage(run.id, 'report')?.status).toBe('succeeded')
+  })
+
+  it('records what an interrupted worker spent after its stage was paused', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const ingest: StageRunner = {
+      async run(ctx) {
+        await gate
+        // The worker was aborted by the pause; its bill arrives all the same.
+        ctx.chargeCost(3)
+        return {
+          status: 'failed',
+          error: { class: 'internal', message: 'aborted', diagnostics: [] },
+        }
+      },
+    }
+    const { store, orch, run } = setup({ ingest }, 30)
+    const done = orch.start(run.id)
+    await new Promise((r) => setTimeout(r, 10))
+    orch.pause(run.id)
+    release()
+    await done
+    expect(store.getRun(run.id)?.status).toBe('paused')
+    expect(store.getStage(run.id, 'ingest')?.status).toBe('paused')
+    expect(store.getStage(run.id, 'ingest')?.costUsd).toBeCloseTo(3)
+    expect(store.getRun(run.id)?.costUsd).toBeCloseTo(3)
   })
 })

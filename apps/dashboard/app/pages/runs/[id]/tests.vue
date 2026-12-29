@@ -114,7 +114,8 @@ const parity = computed(() => {
       <NuxtLink :to="`/runs/${id}/plan`">Plan</NuxtLink>
     </p>
     <h1 v-if="!isBoard">Tests</h1>
-    <p v-if="error" class="callout">{{ error }}</p>
+    <p v-if="error" class="callout bad" role="alert">{{ error }}</p>
+    <p v-else-if="!view.run" role="status" class="muted">Loading test results…</p>
     <template v-else-if="view.run">
       <BoardTestSummary v-if="isBoard" :view="view" />
       <div v-else class="panel board-table-scroll">
@@ -200,7 +201,12 @@ const parity = computed(() => {
                       {{ c.rest }}
                     </p>
                   </details>
-                  <span v-else class="muted" style="white-space: pre-wrap">{{ c.rest }}</span>
+                  <span
+                    v-else
+                    class="muted"
+                    style="white-space: pre-wrap; overflow-wrap: anywhere"
+                    >{{ c.rest }}</span
+                  >
                 </td>
               </tr>
             </tbody>

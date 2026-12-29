@@ -11,6 +11,8 @@ const { view, error } = useRunView(id)
 const notes = reactive<Record<string, string>>({})
 const actionError = ref<string>()
 const acting = ref(false)
+/** The stage whose reject is waiting for a second click: rejecting cancels the whole run. */
+const confirmingReject = ref<string>()
 
 const byTarget = computed(() => {
   const m = new Map<string, Verdict[]>()
@@ -26,6 +28,11 @@ const waiting = computed(() =>
 
 async function answer(stageId: string, choice: string) {
   if (acting.value) return
+  if (choice === 'reject' && confirmingReject.value !== stageId) {
+    confirmingReject.value = stageId
+    return
+  }
+  confirmingReject.value = undefined
   actionError.value = undefined
   acting.value = true
   try {
@@ -87,7 +94,25 @@ const score = (v: Verdict) =>
         >
           Accept remaining findings as deviations
         </button>
-        <button type="button" class="btn" :disabled="acting" @click="answer(s.id, 'reject')">
+        <template v-if="confirmingReject === s.id">
+          <button
+            type="button"
+            class="btn danger"
+            :disabled="acting"
+            @click="answer(s.id, 'reject')"
+          >
+            Confirm reject &amp; cancel the run
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :disabled="acting"
+            @click="confirmingReject = undefined"
+          >
+            Keep waiting
+          </button>
+        </template>
+        <button v-else type="button" class="btn" :disabled="acting" @click="answer(s.id, 'reject')">
           Reject and cancel
         </button>
       </div>
@@ -110,42 +135,44 @@ const score = (v: Verdict) =>
           <span class="muted">{{ score(v) }}</span>
         </div>
         <p>{{ v.summary }}</p>
-        <table v-if="v.findings.length">
-          <thead>
-            <tr>
-              <th>Severity</th>
-              <th>Category</th>
-              <th>Where</th>
-              <th>Finding</th>
-              <th>Suggested fix</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="f in v.findings" :key="f.id">
-              <td>
-                <span
-                  class="badge"
-                  :class="
-                    f.severity === 'blocking' ? 'bad' : f.severity === 'advisory' ? 'warn' : ''
-                  "
-                  >{{ f.severity }}</span
-                >
-              </td>
-              <td>{{ f.category }}</td>
-              <td>
-                <code v-if="f.file"
-                  >{{ f.file }}<span v-if="f.line">:{{ f.line }}</span></code
-                >
-                <code v-if="f.behaviorId" class="muted">{{ f.behaviorId }}</code>
-              </td>
-              <td>
-                {{ f.description }}
-                <div class="muted" style="font-size: 12px">{{ f.evidence }}</div>
-              </td>
-              <td class="muted">{{ f.suggestedFix }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div v-if="v.findings.length" class="board-table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Severity</th>
+                <th>Category</th>
+                <th>Where</th>
+                <th>Finding</th>
+                <th>Suggested fix</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="f in v.findings" :key="f.id">
+                <td>
+                  <span
+                    class="badge"
+                    :class="
+                      f.severity === 'blocking' ? 'bad' : f.severity === 'advisory' ? 'warn' : ''
+                    "
+                    >{{ f.severity }}</span
+                  >
+                </td>
+                <td>{{ f.category }}</td>
+                <td>
+                  <code v-if="f.file"
+                    >{{ f.file }}<span v-if="f.line">:{{ f.line }}</span></code
+                  >
+                  <code v-if="f.behaviorId" class="muted">{{ f.behaviorId }}</code>
+                </td>
+                <td>
+                  {{ f.description }}
+                  <div class="muted" style="font-size: 12px">{{ f.evidence }}</div>
+                </td>
+                <td class="muted">{{ f.suggestedFix }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p v-else class="muted">No findings.</p>
       </div>
     </div>

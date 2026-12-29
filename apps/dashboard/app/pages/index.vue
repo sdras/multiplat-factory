@@ -224,6 +224,9 @@ function sectors(run: Run) {
           <NuxtLink to="/runs/new" class="btn" style="margin-top: 6px">New run</NuxtLink>
         </template>
       </div>
+      <div v-else-if="!loaded" class="placeholder" role="status" style="margin: 18px">
+        <span class="dim">Loading runs…</span>
+      </div>
       <div class="legend">
         <span>Stage strip: analyze · core · one block per target</span>
         <span class="status st-succeeded"><span class="sector" />succeeded</span>

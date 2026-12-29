@@ -32,6 +32,7 @@ export function reviewRoutes(deps: ReviewDeps) {
         { error: err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') },
         400,
       )
+    if (err instanceof SyntaxError) return c.json({ error: 'Send JSON input.' }, 400)
     if (err instanceof ReviewError)
       return c.json({ error: err.message }, err.status as 400 | 404 | 409)
     return c.json(

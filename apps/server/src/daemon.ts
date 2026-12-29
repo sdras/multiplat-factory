@@ -145,7 +145,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   }
 
   let closed: Promise<void> | undefined
-  return {
+  const daemon: Daemon = {
     url,
     port,
     orchestrator,
@@ -153,30 +153,42 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     bus,
     close: () => {
       if (closed) return closed
-      closed = new Promise<void>((resolve) => {
-        server.close(() => {
-          if (manageInfo) {
-            try {
-              const current = readDaemonInfo(dataDir)
-              if (current?.pid === process.pid && existsSync(infoPath)) unlinkSync(infoPath)
-            } catch {
-              /* ignore */
-            }
-          }
-          if (ownsStore) {
-            try {
-              store.close()
-            } catch {
-              /* already closed */
-            }
-          }
-          resolve()
-        })
-        if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
-          server.closeAllConnections()
-        }
-      })
+      closed = (async () => {
+        // Runs in flight are paused with the reason and their workers aborted before the store
+        // closes, so nothing is left `running` with no process behind it.
+        const paused = await orchestrator.shutdown().catch(() => [])
+        // Let the open event streams carry the pause to whoever is watching before they are cut.
+        if (paused.length) await new Promise((r) => setTimeout(r, 150))
+        await closeServer()
+      })()
       return closed
     },
+  }
+  return daemon
+
+  function closeServer(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      server.close(() => {
+        if (manageInfo) {
+          try {
+            const current = readDaemonInfo(dataDir)
+            if (current?.pid === process.pid && existsSync(infoPath)) unlinkSync(infoPath)
+          } catch {
+            /* ignore */
+          }
+        }
+        if (ownsStore) {
+          try {
+            store.close()
+          } catch {
+            /* already closed */
+          }
+        }
+        resolve()
+      })
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections()
+      }
+    })
   }
 }

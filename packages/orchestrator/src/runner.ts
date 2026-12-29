@@ -32,6 +32,7 @@ import { buildStageGraph } from './graph.ts'
 import {
   UNREACHABLE,
   deriveRunStatus,
+  isTerminal,
   readyStages,
   transition,
   unreachableStages,
@@ -67,6 +68,14 @@ const SETTLED_RUN = new Set([
   'waiting_human',
   'paused',
 ])
+/** Statuses a run does not leave on its own; only a rerun (or a budget top-up) reopens them. */
+const ENDED_RUN = new Set<Run['status']>(['succeeded', 'partial', 'failed', 'cancelled'])
+const ended = (status: Run['status']) => (status === 'cancelled' ? 'been cancelled' : 'finished')
+/** What a run is told when the process driving it is stopped on purpose. */
+export const SHUTDOWN_REASON =
+  'Interrupted when the server stopped. Click Resume to pick up where it left off.'
+const isBudgetBlocked = (s: Stage) =>
+  s.status === 'blocked' && s.error?.class === 'budget-exhausted'
 const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json',
   '.md': 'text/markdown',
@@ -189,8 +198,7 @@ export class Orchestrator {
           }
         }
         this.setRunStatus(run.id, 'paused')
-        const reason =
-          'Interrupted when the server stopped. Click Resume to pick up where it left off.'
+        const reason = SHUTDOWN_REASON
         this.emit(run.id, undefined, {
           type: 'control',
           action: 'pause',
@@ -266,11 +274,27 @@ export class Orchestrator {
     }
   }
 
-  /** Parks running and queued stages, aborts their workers, and marks the run paused. */
+  /**
+   * Parks running and queued stages, aborts their workers, and marks the run paused. A run that
+   * has already ended cannot be paused (it would come back as `paused` with nothing to resume).
+   */
   pause(runId: string, reason = 'paused by user'): void {
+    const run = this.mustRun(runId)
+    if (ENDED_RUN.has(run.status)) throw new Error(`run ${runId} has already ${ended(run.status)}`)
+    if (run.status === 'paused') return
+    this.park(runId, reason)
+  }
+
+  /**
+   * The pause itself, for callers inside the loop that have already decided to stop the run.
+   * `keep` names a stage that is left to finish: the one whose own charge reached the budget has
+   * its work in hand, and aborting it would throw that work away to be paid for again.
+   */
+  private park(runId: string, reason: string, keep?: string): void {
     const live = this.ensureLive(runId)
     const at = nowIso()
     for (const s of this.opts.store.listStages(runId)) {
+      if (s.id === keep) continue
       if (s.status === 'running' || s.status === 'queued') {
         const next = transition(s, { type: 'pause', at })
         this.opts.store.upsertStage(next)
@@ -278,7 +302,7 @@ export class Orchestrator {
       }
     }
     this.setRunStatus(runId, 'paused')
-    for (const c of live.controllers.values()) c.abort('paused')
+    for (const [stageId, c] of live.controllers) if (stageId !== keep) c.abort('paused')
     this.emit(runId, undefined, { type: 'control', action: 'pause', payload: { reason } })
     live.wake?.()
   }
@@ -312,26 +336,41 @@ export class Orchestrator {
     return updated
   }
 
+  /**
+   * Continue a run that is paused, stopped at its budget, or left without a driver. Throws (before
+   * anything changes) when there is nothing to continue, so the caller can say why.
+   */
   resume(runId: string, opts?: { budgetUsd?: number; addUsd?: number }): Promise<void> {
     const hasTopUp = opts?.budgetUsd !== undefined || opts?.addUsd !== undefined
-    const run = hasTopUp ? this.setBudget(runId, opts!) : this.mustRun(runId)
+    const before = this.mustRun(runId)
+    const stagesBefore = this.opts.store.listStages(runId)
+    const budgetBlockedBefore = stagesBefore.some(isBudgetBlocked)
+    if (ENDED_RUN.has(before.status) && !budgetBlockedBefore) {
+      throw new Error(
+        `run ${runId} has already ${ended(before.status)}; re-run a stage to work on it again`,
+      )
+    }
+    const parkedBefore = stagesBefore.some((s) => s.status === 'paused' || s.status === 'failed')
+    const waiting = stagesBefore.find((s) => s.status === 'waiting_human')
+    if (waiting && !parkedBefore && !budgetBlockedBefore && !this.isActive(runId)) {
+      const runnable = readyStages(stagesBefore).length > 0
+      if (!runnable)
+        throw new Error(`run ${runId} is waiting for your decision on ${waiting.id}; answer it`)
+    }
+    const run = hasTopUp ? this.setBudget(runId, opts!) : before
+    if (run.costUsd >= run.options.budgetUsd) {
+      throw new Error(
+        `run ${runId} has spent its budget ($${run.costUsd.toFixed(2)} of $${run.options.budgetUsd.toFixed(2)}); add budget to resume`,
+      )
+    }
     const stages = this.opts.store.listStages(runId)
-    const budgetBlocked = stages.filter(
-      (s) => s.status === 'blocked' && s.error?.class === 'budget-exhausted',
-    )
-    if (run.status !== 'paused' && budgetBlocked.length === 0) return this.start(runId)
+    const budgetBlocked = stages.filter(isBudgetBlocked)
+    const parked = stages.some((s) => s.status === 'paused' || s.status === 'failed')
+    if (run.status !== 'paused' && budgetBlocked.length === 0 && !parked) return this.start(runId)
     const at = nowIso()
-    let unblockedAny = false
-    for (const s of stages) {
-      if (s.status === 'paused') {
-        const next: Stage = {
-          ...transition(s, { type: 'requeue', at }),
-          maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
-        }
-        this.opts.store.upsertStage(next)
-        this.emitStage(next)
-      } else if (s.status === 'blocked' && s.error?.class === 'budget-exhausted') {
-        unblockedAny = true
+    this.requeueParked(runId, at)
+    if (budgetBlocked.length) {
+      for (const s of budgetBlocked) {
         const next: Stage = {
           ...transition(s, { type: 'requeue', at }),
           maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
@@ -339,8 +378,6 @@ export class Orchestrator {
         this.opts.store.upsertStage(next)
         this.emitStage(next)
       }
-    }
-    if (unblockedAny) {
       // Downstream stages marked unreachable because of the budget-blocked stage (and report) can run again.
       for (const s of this.opts.store.listStages(runId)) {
         if (
@@ -360,12 +397,9 @@ export class Orchestrator {
       }
       const latest = this.mustRun(runId)
       if (latest.summary || latest.error) {
-        this.opts.store.updateRun({
-          ...latest,
-          summary: undefined,
-          error: undefined,
-          updatedAt: at,
-        })
+        const cleared = { ...latest, summary: undefined, error: undefined, updatedAt: at }
+        this.opts.store.updateRun(cleared)
+        this.emitRun(cleared)
       }
     }
     const stoppedThere =
@@ -387,7 +421,47 @@ export class Orchestrator {
     return this.start(runId)
   }
 
+  /** Put stages a pause (or a failed attempt nobody requeued) left behind back in the queue. */
+  private requeueParked(runId: string, at: string): void {
+    for (const s of this.opts.store.listStages(runId)) {
+      if (s.status !== 'paused' && s.status !== 'failed') continue
+      const next: Stage = {
+        ...transition(s, { type: 'requeue', at }),
+        maxAttempts: Math.max(s.maxAttempts, s.attempt + 1),
+      }
+      this.opts.store.upsertStage(next)
+      this.emitStage(next)
+    }
+  }
+
+  /**
+   * Pause every run this process is driving and wait (briefly) for their loops to let go: called
+   * when the process is asked to stop, so workers are aborted and the runs say why they stopped
+   * instead of sitting `running` with nobody behind them.
+   */
+  async shutdown(reason = SHUTDOWN_REASON, waitMs = 5_000): Promise<string[]> {
+    const paused: string[] = []
+    const loops: Promise<void>[] = []
+    for (const [runId, live] of this.live) {
+      if (!live.loop) continue
+      loops.push(live.loop.catch(() => {}))
+      try {
+        const status = this.mustRun(runId).status
+        if (status !== 'running' && status !== 'queued') continue
+        this.pause(runId, reason)
+        this.log(runId, undefined, 'warn', reason)
+        paused.push(runId)
+      } catch {
+        // a run that ended in this very tick has nothing to pause
+      }
+    }
+    await Promise.race([Promise.allSettled(loops), new Promise((r) => setTimeout(r, waitMs))])
+    return paused
+  }
+
   cancel(runId: string): void {
+    const run = this.mustRun(runId)
+    if (ENDED_RUN.has(run.status)) throw new Error(`run ${runId} has already ${ended(run.status)}`)
     const live = this.ensureLive(runId)
     const at = nowIso()
     for (const s of this.opts.store.listStages(runId)) {
@@ -409,6 +483,13 @@ export class Orchestrator {
     const stage = this.opts.store.getStage(runId, stageId)
     if (!stage || stage.status !== 'waiting_human')
       throw new Error(`stage ${stageId} is not waiting`)
+    const run = this.mustRun(runId)
+    if (choice !== 'reject' && run.costUsd >= run.options.budgetUsd) {
+      // Going on would start a worker with nothing to spend and lose the answer to a pause.
+      throw new Error(
+        `run ${runId} has spent its budget ($${run.costUsd.toFixed(2)} of $${run.options.budgetUsd.toFixed(2)}); add budget, then answer`,
+      )
+    }
     if (note) {
       this.instruct(runId, stageId, note)
       if (stage.kind === 'plan' && choice !== 'reject') {
@@ -427,9 +508,13 @@ export class Orchestrator {
       return Promise.resolve()
     }
     live.humanChoice.set(stageId, choice)
-    const queued = transition(stage, { type: 'requeue', at: nowIso() })
+    const at = nowIso()
+    const queued = transition(stage, { type: 'requeue', at })
     this.opts.store.upsertStage(queued)
     this.emitStage(queued)
+    // Answering continues the whole run: stages a pause parked while this one waited go on too,
+    // otherwise they would never be picked up and the run would stall once this lane finished.
+    this.requeueParked(runId, at)
     this.setRunStatus(runId, 'running')
     return this.start(runId)
   }
@@ -460,8 +545,12 @@ export class Orchestrator {
         }
       }
     }
+    const live = this.ensureLive(runId)
     for (const s of stages) {
       if (!downstream.has(s.id)) continue
+      // A worker still running for a stage that is being reset would keep spending on work
+      // nobody will read; stop it.
+      live.controllers.get(s.id)?.abort('rerun')
       const reset: Stage = {
         ...s,
         status: 'pending',
@@ -533,12 +622,16 @@ export class Orchestrator {
       const status = this.refreshRunStatus(runId)
       if (inFlight.size === 0) {
         if (SETTLED_RUN.has(status)) return
-        this.log(
-          runId,
-          undefined,
-          'error',
-          'no runnable stages and the run is not settled; stopping',
-        )
+        // Nothing can run and nothing is running, yet the run is not over: park it as paused with
+        // the reason, so it reads as stopped (not as working) and Resume requeues what is stuck.
+        const stuck = this.opts.store
+          .listStages(runId)
+          .filter((s) => !isTerminal(s.status))
+          .map((s) => `${s.id} (${s.status})`)
+        const reason = `Stopped: no step could run${stuck.length ? ` (${stuck.slice(0, 4).join(', ')}${stuck.length > 4 ? ', …' : ''})` : ''}. Resume to try again.`
+        this.log(runId, undefined, 'error', reason)
+        this.setRunStatus(runId, 'paused')
+        this.emit(runId, undefined, { type: 'control', action: 'pause', payload: { reason } })
         return
       }
       await new Promise<void>((resolve) => {
@@ -642,7 +735,7 @@ export class Orchestrator {
             'warn',
             `budget exhausted in ${stage.id}: ${outcome.error.message}; add budget to resume`,
           )
-          this.pause(runId, 'budget exhausted')
+          this.park(runId, 'budget exhausted')
           return
         }
         if (outcome.retryable === false) {
@@ -721,13 +814,19 @@ export class Orchestrator {
           'info',
           `stopped after "${stage.kind}" as requested; resume to continue`,
         )
-        this.pause(runId, `stopped after ${stage.kind}`)
+        this.park(runId, `stopped after ${stage.kind}`)
       }
     }
   }
 
   /** Add to the run's total, announce it, and pause when the budget is reached. Returns true when paused. */
-  private addRunCost(runId: string, stageId: string, usd: number, at = nowIso()): boolean {
+  private addRunCost(
+    runId: string,
+    stageId: string,
+    usd: number,
+    at = nowIso(),
+    keepRunning = false,
+  ): boolean {
     const fresh = this.mustRun(runId)
     const updated = { ...fresh, costUsd: round(fresh.costUsd + usd), updatedAt: at }
     this.opts.store.updateRun(updated)
@@ -736,9 +835,17 @@ export class Orchestrator {
       stageCostUsd: usd,
       runCostUsd: updated.costUsd,
     })
-    if (updated.costUsd >= fresh.options.budgetUsd) {
-      this.log(runId, stageId, 'warn', `budget of $${fresh.options.budgetUsd} reached; pausing`)
-      this.pause(runId, 'budget exhausted')
+    // Only a run that is going can be stopped by its budget; a late charge on a paused or ended
+    // run is recorded and nothing more.
+    const going = ['running', 'queued', 'waiting_human'].includes(fresh.status)
+    if (going && updated.costUsd >= fresh.options.budgetUsd) {
+      this.log(
+        runId,
+        stageId,
+        'warn',
+        `budget of $${fresh.options.budgetUsd} reached ($${updated.costUsd.toFixed(2)} spent); pausing. Add budget to continue.`,
+      )
+      this.park(runId, 'budget exhausted', keepRunning ? stageId : undefined)
       return true
     }
     return false
@@ -821,12 +928,19 @@ export class Orchestrator {
       },
       chargeCost: (usd) => {
         if (!(usd > 0)) return
+        // Money a worker spent is spent whatever happened to its stage meanwhile (a pause or a
+        // cancel aborts the worker, and its bill still arrives): always record it.
         const current = this.opts.store.getStage(runId, stage.id)
-        if (!current || current.status !== 'running') return
-        const charged = round(current.costUsd + usd)
-        this.opts.store.upsertStage({ ...current, costUsd: charged })
-        live.charged.set(stage.id, round((live.charged.get(stage.id) ?? 0) + usd))
-        this.addRunCost(runId, stage.id, usd)
+        if (current) {
+          const costed = { ...current, costUsd: round(current.costUsd + usd) }
+          this.opts.store.upsertStage(costed)
+          // The stage's own total moves with the run's, so the dashboard shows spend as it happens.
+          this.emitStage(costed)
+        }
+        if (current?.status === 'running')
+          live.charged.set(stage.id, round((live.charged.get(stage.id) ?? 0) + usd))
+        // The stage that just paid keeps going: it has its worker's result and may well finish.
+        this.addRunCost(runId, stage.id, usd, nowIso(), true)
       },
     }
   }

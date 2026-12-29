@@ -11,8 +11,26 @@ export const serveCommand = defineCommand({
   },
   async run({ args }) {
     const cfg = await config()
-    if (args.port) cfg.server.port = Number(args.port)
+    if (args.port !== undefined) {
+      const port = Number(args.port)
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        log.error(`invalid --port "${args.port}"; give a port number (e.g. --port 4310)`)
+        process.exitCode = 1
+        return
+      }
+      cfg.server.port = port
+    }
     if (args.host) cfg.server.host = args.host
+    // One daemon per data directory: `daemon.json` names a single daemon, so a second one would
+    // take the CLI away from the first and remove the file when it stops.
+    const running = readDaemonInfo(cfg.dataDir)
+    if (running && (await daemonAlive(running))) {
+      log.error(
+        `a daemon is already running for ${cfg.dataDir} at ${running.url} (pid ${running.pid}); stop it first, or set MPF_HOME to serve another store`,
+      )
+      process.exitCode = 1
+      return
+    }
     let daemon
     try {
       daemon = await startDaemon({ config: cfg, version: cliVersion() })
@@ -39,8 +57,14 @@ export const serveCommand = defineCommand({
       log.info(
         'dashboard not built here; `pnpm dev` serves it with hot reload on http://localhost:4311',
       )
+    let stopping = false
     const stop = async () => {
-      log.info('stopping…')
+      if (stopping) {
+        log.warn('forced stop; runs that were in flight may be left marked running')
+        process.exit(130)
+      }
+      stopping = true
+      log.info('stopping… (waiting for runs in flight to pause; press Ctrl-C again to force)')
       await daemon.close()
       process.exit(0)
     }

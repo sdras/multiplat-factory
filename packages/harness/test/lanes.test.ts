@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Lanes } from '../src/lanes.ts'
-import { LANE_LOCK_DEFAULTS, laneLockPath, type LaneLockHolder } from '../src/lanelock.ts'
+import {
+  LANE_LOCK_DEFAULTS,
+  laneLockPath,
+  processStart,
+  type LaneLockHolder,
+} from '../src/lanelock.ts'
 
 const fast = { pollMs: 10, logEveryMs: 0 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -86,6 +91,41 @@ describe('Lanes with a data directory', () => {
       ),
     )
     expect(existsSync(path)).toBe(false)
+  })
+
+  it('takes over a lock whose pid now belongs to a different process', async () => {
+    // After a reboot the holder's pid is handed to another program: alive, but not the holder.
+    const parentStart = processStart(process.ppid)
+    if (!parentStart) return // no `ps` here; the pid-only rule still applies
+    const dataDir = tempDataDir()
+    const path = simulatorLock(dataDir)
+    writeLock(path, {
+      pid: process.ppid,
+      since: new Date().toISOString(),
+      lane: 'simulator',
+      started: 'Thu Jan  1 00:00:00 1970',
+    })
+    const lines: string[] = []
+    const lanes = new Lanes({}, { dataDir, lock: fast, log: (m) => lines.push(m) })
+    expect(lanes.heldByAnother('simulator')).toBeUndefined()
+    let ran = false
+    await lanes.run('simulator', async () => {
+      ran = true
+      expect(readHolder(path).pid).toBe(process.pid)
+      expect(readHolder(path).started).toBe(processStart(process.pid))
+    })
+    expect(ran).toBe(true)
+    expect(lines.join('\n')).toMatch(/now belongs to a different process/)
+
+    // The same pid with its real start time is the holder, and is waited for.
+    writeLock(path, {
+      pid: process.ppid,
+      since: new Date().toISOString(),
+      lane: 'simulator',
+      started: parentStart,
+    })
+    expect(lanes.heldByAnother('simulator')?.pid).toBe(process.ppid)
+    rmSync(path)
   })
 
   it('takes over a lock older than the stale limit even while its holder is alive', async () => {

@@ -12,6 +12,7 @@ const setProposalBudget = (id: string, value: number) => {
 }
 const chatBudget = ref(30)
 const budgetNotice = ref('')
+const directionNotice = ref('')
 watch(
   () => state.value?.run.options.budgetUsd,
   (value) => {
@@ -104,9 +105,9 @@ async function inspect(entry: Extract<ReviewEntry, { kind: 'feedback' }>) {
       if (updated) comparison = { runId: review.runId.value, artifact: updated }
     }
     if (artifact) selected.value = { artifact, feedback: entry, comparison }
-    else error.value = 'Could not find the saved screenshot for this annotation.'
+    else review.fail('Could not find the saved screenshot for this annotation.', review.runId.value)
   } catch (e) {
-    error.value = (e as Error).message
+    review.fail((e as Error).message, review.runId.value)
   }
 }
 async function answer(choice: string) {
@@ -130,6 +131,10 @@ async function resolve(entry: Extract<ReviewEntry, { kind: 'feedback' }>) {
     /* shared error */
   }
 }
+function retry() {
+  review.fail('')
+  void review.refresh()
+}
 async function saveBudget() {
   budgetNotice.value = ''
   try {
@@ -140,8 +145,10 @@ async function saveBudget() {
   }
 }
 async function saveDirection() {
+  directionNotice.value = ''
   try {
     await review.action('direction', { value: direction.value, notes: directionNotes.value })
+    directionNotice.value = 'Direction saved. Future revisions will follow it.'
   } catch {
     /* shared error */
   }
@@ -180,7 +187,7 @@ async function saveDirection() {
       {{ agentActivity }}
     </p>
     <p v-if="error" class="review-error" role="alert">
-      {{ error }} <button class="btn" @click="review.refresh">Retry</button>
+      {{ error }} <button class="btn" @click="retry">Retry</button>
     </p>
     <template v-if="tab === 'chat'">
       <div
@@ -375,6 +382,7 @@ async function saveDirection() {
           maxlength="6000"
           placeholder="Keep the colors, but use a wider desktop layout."
         /><button class="btn" @click="saveDirection">Save direction</button>
+        <p v-if="directionNotice" role="status" class="small">{{ directionNotice }}</p>
       </details>
       <p v-if="!feedback.length" class="review-empty">
         Open Tests &amp; previews and choose “Annotate” on a screen to leave feedback.

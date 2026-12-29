@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import {
   closeSync,
   fstatSync,
@@ -16,6 +17,11 @@ export interface LaneLockHolder {
   /** ISO timestamp of the acquisition. */
   since: string
   lane: string
+  /**
+   * When the holding process started, as the OS reports it. A pid alone is not an identity: after
+   * a reboot or a pid wrap another program gets the number, and the lock would look held.
+   */
+  started?: string
 }
 
 export interface LaneLockOptions {
@@ -106,8 +112,39 @@ export async function acquireLaneLock(lane: string, opts: LaneLockOptions): Prom
   }
 }
 
+/** Start times by pid, as `ps` prints them; ours never changes, so it is read once. */
+let ownStart: string | undefined | null = null
+
+/**
+ * When a process started, in the OS's own words (`ps -o lstart=`), or undefined where that cannot
+ * be read (no `ps`, the process is gone). Only compared for equality.
+ */
+export function processStart(pid: number): string | undefined {
+  if (pid === process.pid && ownStart !== null) return ownStart
+  let value: string | undefined
+  try {
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2_000,
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+    }).trim()
+    value = out || undefined
+  } catch {
+    value = undefined
+  }
+  if (pid === process.pid) ownStart = value
+  return value
+}
+
 function tryCreate(path: string, lane: string): boolean {
-  const holder: LaneLockHolder = { pid: process.pid, since: new Date().toISOString(), lane }
+  const started = processStart(process.pid)
+  const holder: LaneLockHolder = {
+    pid: process.pid,
+    since: new Date().toISOString(),
+    lane,
+    ...(started ? { started } : {}),
+  }
   try {
     writeFileSync(path, JSON.stringify(holder), { flag: 'wx' })
     return true
@@ -138,9 +175,14 @@ function parseHolder(text: string): LaneLockHolder | undefined {
   try {
     const parsed: unknown = JSON.parse(text)
     if (typeof parsed !== 'object' || parsed === null) return undefined
-    const { pid, since, lane } = parsed as Record<string, unknown>
+    const { pid, since, lane, started } = parsed as Record<string, unknown>
     if (typeof pid !== 'number' || typeof since !== 'string') return undefined
-    return { pid, since, lane: typeof lane === 'string' ? lane : '' }
+    return {
+      pid,
+      since,
+      lane: typeof lane === 'string' ? lane : '',
+      ...(typeof started === 'string' && started ? { started } : {}),
+    }
   } catch {
     return undefined
   }
@@ -160,6 +202,12 @@ function staleReason(
     return 'it was left by an earlier process that had this pid'
   }
   if (!pidAlive(holder.pid)) return `pid ${holder.pid} is not running`
+  if (holder.started && holder.pid !== process.pid) {
+    // The pid is alive, but is it the process that took the lock? A different start time says no.
+    const now = processStart(holder.pid)
+    if (now && now !== holder.started)
+      return `pid ${holder.pid} now belongs to a different process (the holder started ${holder.started})`
+  }
   const sinceMs = Date.parse(holder.since)
   const age = now - (Number.isNaN(sinceMs) ? lock.mtimeMs : sinceMs)
   if (age >= staleMs)

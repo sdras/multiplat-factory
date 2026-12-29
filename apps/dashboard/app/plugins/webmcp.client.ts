@@ -16,7 +16,7 @@ export default defineNuxtPlugin((app) => {
         headers: { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
-      const result = await response.json()
+      const result = await response.json().catch(() => ({}))
       if (!response.ok)
         throw new Error(
           result.error ?? 'The request could not finish. Refresh the project and try again.',

@@ -603,3 +603,92 @@ describe('optional Impeccable skill', () => {
     expect(reviewStep?.checked).toBe(false)
   })
 })
+describe('review failure signal', () => {
+  const okReply = (structured: unknown) => async () => ({
+    ok: true,
+    text: '',
+    structured,
+    costUsd: 0.02,
+    numTurns: 1,
+    denials: 0,
+  })
+  it('refuses a revision before creating a version when the analysis it reuses did not finish', async () => {
+    const f = fixture()
+    await f.orchestrator.start(f.run.id)
+    const proposal = f.review.propose(f.run.id, {
+      title: 'Change layout',
+      instructions: 'Use a sidebar',
+      kind: 'revision',
+      targets: ['web'],
+    })
+    f.store.upsertStage({ ...f.store.getStage(f.run.id, 'plan')!, status: 'failed' })
+    f.store.updateRun({ ...f.store.getRun(f.run.id)!, status: 'failed' })
+    expect(() => f.review.apply(f.run.id, proposal.id, 10)).toThrow('Finish plan')
+    expect(f.store.listRuns()).toHaveLength(1)
+  })
+  it('refuses a revision before creating a version when a reused analysis file is gone', async () => {
+    const f = fixture()
+    await f.orchestrator.start(f.run.id)
+    const proposal = f.review.propose(f.run.id, {
+      title: 'Wider layout',
+      instructions: 'Use a sidebar',
+      kind: 'plan',
+      targets: ['web'],
+    })
+    rmSync(join(f.run.runDir, 'screen.png'))
+    expect(() => f.review.apply(f.run.id, proposal.id, 10)).toThrow('no longer on disk')
+    expect(f.store.listRuns()).toHaveLength(1)
+  })
+  it('answers a missing screenshot with 404 and malformed JSON with 400, never a raw 500', async () => {
+    const f = fixture()
+    rmSync(join(f.run.runDir, 'screen.png'))
+    const res = await f.post('feedback', {
+      requestId: 'gone',
+      artifactId: f.shot.id,
+      text: 'Move this',
+    })
+    expect(res.status).toBe(404)
+    expect(((await res.json()) as { error: string }).error).not.toContain(f.dir)
+    const bad = await f.app.request(`/api/v1/runs/${f.run.id}/review/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not json',
+    })
+    expect(bad.status).toBe(400)
+  })
+  it('replies in chat when a context file or an annotated screenshot is gone from disk', async () => {
+    const agent = vi.fn(okReply({ text: 'Here you go.', proposal: null }))
+    const f = fixture(agent)
+    const note = f.review.feedback(f.run.id, {
+      requestId: 'note',
+      artifactId: f.shot.id,
+      text: 'Move this',
+    })
+    f.store.addArtifact({
+      ...f.shot,
+      id: newId(),
+      stageId: 'spec',
+      kind: 'appspec',
+      mime: 'application/json',
+      relPath: 'missing-appspec.json',
+    })
+    rmSync(join(f.run.runDir, 'review'), { recursive: true })
+    const res = await f.post('chat', {
+      requestId: 'chat-missing',
+      text: 'Explain this',
+      context: { feedbackIds: [note.id] },
+    })
+    expect(res.status).toBe(200)
+    expect(agent).toHaveBeenCalledTimes(1)
+  })
+  it('reports an off-schema model reply in plain words and keeps its cost', async () => {
+    const f = fixture(okReply({ answer: 'no text field' }))
+    const res = await f.post('chat', { requestId: 'odd', text: 'Explain this' })
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toContain('expected format')
+    expect(f.store.getRun(f.run.id)?.costUsd).toBe(0.02)
+    const design = await f.post('designs', { requestId: 'odd-design', text: 'Three options' })
+    expect(design.status).toBe(409)
+    expect(((await design.json()) as { error: string }).error).toContain('three usable design')
+  })
+})

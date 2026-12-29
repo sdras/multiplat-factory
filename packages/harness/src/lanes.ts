@@ -6,6 +6,7 @@ import {
   laneLockPath,
   type LaneLockHolder,
   type LaneLockOptions,
+  processStart,
 } from './lanelock.ts'
 
 export type LaneName =
@@ -71,6 +72,9 @@ export class Lanes {
       const holder = JSON.parse(readFileSync(file, 'utf8')) as LaneLockHolder
       if (!holder.pid || holder.pid === process.pid) return undefined
       process.kill(holder.pid, 0)
+      // A live pid that started at another time is a different program wearing the old number.
+      const started = holder.started ? processStart(holder.pid) : undefined
+      if (holder.started && started && started !== holder.started) return undefined
       return holder
     } catch {
       return undefined

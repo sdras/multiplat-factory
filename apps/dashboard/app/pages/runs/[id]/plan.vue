@@ -36,12 +36,15 @@ watch(
     try {
       const res = await fetch(`${api.base}/runs/${id}/artifacts/${artifact.id}/content`)
       if (!res.ok) throw new Error(`Could not load build plan (${res.status})`)
-      plan.value = (await res.json()) as PortPlan
+      const loaded = (await res.json()) as PortPlan
+      // A revised plan may have arrived while this one was loading; the newer request wins.
+      if (planArtifact.value?.id !== artifact.id) return
+      plan.value = loaded
       loadedArtifactId.value = artifact.id
     } catch (e) {
-      planError.value = (e as Error).message
+      if (planArtifact.value?.id === artifact.id) planError.value = (e as Error).message
     } finally {
-      planLoading.value = false
+      if (planArtifact.value?.id === artifact.id) planLoading.value = false
     }
   },
   { immediate: true },

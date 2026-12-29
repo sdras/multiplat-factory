@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MpfConfig, RunEventBus, SqliteRunStore, newId } from '@mpf/core'
 import { Orchestrator, fakeRegistry } from '@mpf/orchestrator'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from '../src/app.ts'
@@ -131,6 +131,83 @@ describe('server API', () => {
     const resumedText = await readSome(resumed, 250)
     expect(resumedText).toContain(`id: ${lastSeq}`)
     expect(resumedText).not.toContain('id: 0\n')
+  })
+
+  it('ends the replay with a ready event and says so when a run cannot be resumed', async () => {
+    const store = new SqliteRunStore(':memory:')
+    const bus = new RunEventBus(store)
+    const config = MpfConfig.parse({})
+    const dataDir = mkdtempSync(join(tmpdir(), 'mpf-app-'))
+    const orchestrator = new Orchestrator({
+      store,
+      bus,
+      config,
+      registry: fakeRegistry(0.02),
+      dataDir,
+    })
+    const app = createApp({
+      orchestrator,
+      store,
+      bus,
+      config,
+      doctor: async () => {
+        throw new Error('unused')
+      },
+      realPipeline: false,
+      availableStages: [],
+      version: 'test',
+    })
+    const run = orchestrator.createRun({
+      source: { locator: './x' },
+      targets: ['web'],
+      options: { fake: true, coreMode: 'never', checkpoints: { planApproval: false } },
+    })
+    const post = (path: string, body: unknown = {}) =>
+      app.request(`/api/v1/runs/${run.id}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+
+    // The history comes first, then `ready` with the last sequence number and the driver state.
+    const sse = await readSome(
+      await app.request(`/api/v1/runs/${run.id}/events?after=-1`),
+      500,
+      '"lastSeq"',
+    )
+    const lastSeq = store.listAllEvents(run.id).at(-1)!.seq
+    expect(sse.indexOf('event: ready')).toBeGreaterThan(sse.lastIndexOf('event: stage.status'))
+    expect(sse).toContain(`"active":false,"lastSeq":${lastSeq}`)
+
+    // Another live process holds the run: Resume is an error the caller can show, not an `ok`.
+    mkdirSync(join(dataDir, 'locks'), { recursive: true })
+    const lock = join(dataDir, 'locks', `run-${run.id}.lock`)
+    writeFileSync(
+      lock,
+      JSON.stringify({ pid: process.ppid, since: new Date().toISOString(), lane: 'run' }),
+    )
+    const held = await post('/resume')
+    expect(held.status).toBe(409)
+    expect(((await held.json()) as { error: string }).error).toContain(
+      'already being driven by another process',
+    )
+    rmSync(lock)
+
+    const resumed = await post('/resume')
+    expect(resumed.status).toBe(200)
+    expect(typeof ((await resumed.json()) as { active: boolean }).active).toBe('boolean')
+    for (let i = 0; i < 400 && store.getRun(run.id)?.status !== 'succeeded'; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
+
+    // A finished run has nothing to pause, resume, or cancel; it stays finished.
+    for (const path of ['/pause', '/resume', '/cancel']) {
+      const res = await post(path)
+      expect(res.status).toBe(409)
+      expect(((await res.json()) as { error: string }).error).toContain('already finished')
+    }
+    expect(store.getRun(run.id)?.status).toBe('succeeded')
   })
 
   it('enforces Origin and JSON Content-Type on core mutations and returns 404 JSON on unknown API routes', async () => {
@@ -323,7 +400,7 @@ describe('server API', () => {
   })
 })
 
-async function readSome(res: Response, ms: number): Promise<string> {
+async function readSome(res: Response, ms: number, until = 'event: run.status'): Promise<string> {
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()
   let text = ''
@@ -337,7 +414,7 @@ async function readSome(res: Response, ms: number): Promise<string> {
     ])
     if (chunk.done) break
     text += decoder.decode(chunk.value)
-    if (text.includes('event: run.status')) break
+    if (text.includes(until)) break
   }
   await reader.cancel().catch(() => {})
   return text

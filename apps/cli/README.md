@@ -41,7 +41,17 @@ when it is reached), `--provider anthropic|openai|gemini|openrouter|ollama|custo
 the first paid fix round), `--yes` (skip plan approval and fix-loop checkpoints), `--detach`
 (create the run on a running `mpf serve` daemon and return), and `--fake` (a pipeline with no LLM
 and no toolchains, to exercise the factory). Without `--detach` it exits non-zero unless the run
-succeeded or stopped where `--until` asked.
+succeeded or stopped where `--until` asked. `--until` takes a stage kind (`plan`, `test`), not a
+stage id (`test:android`). Arguments are checked before anything starts: an unknown target, stage,
+or option, a budget outside 0-500, or a source path that does not exist is refused with the
+accepted values.
+
+When a run stops short of success, `port`, `follow`, and `status` end with the exact next command:
+`mpf answer …` with the choices on offer when it waits for you, `mpf budget <runId> +<usd>` when it
+paused at its cap, `mpf resume <runId>` after a pause or an interruption, `mpf rerun <runId>
+<stageId>` with the stage that blocked. Ctrl-C while following a run on `mpf serve` only detaches
+(the run goes on; `mpf follow <runId>` attaches again); Ctrl-C on a run this command drives itself
+pauses it for `mpf resume`.
 
 Stage kinds, in order: `ingest`, `inventory`, `spec`, `behaviors`, `observe`, `plan`,
 `core.extract`, `core.vectors`, `core.build`, then per target `generate`, `build`, `test`,
@@ -58,14 +68,17 @@ A run pauses for you at three checkpoints: plan approval (`approve` or `reject`)
 paid fix round of a build or test stage (`continue` or `reject`; `--yes` skips both of these), and
 critic escalation, when the critic cannot settle a target within its rounds (`accept` turns the
 remaining findings into accepted deviations recorded in `PORT.md`; `reject` cancels). Answer from
-the dashboard or with the control commands:
+the dashboard or with the control commands (`answer` refuses a word the stage did not offer, so a
+typo cannot approve; `approve` and `reject` work at every checkpoint):
 
 ```bash
 mpf answer <runId> <stageId> <choice> [--note "..."]   # e.g. mpf answer 01M... plan approve
 mpf pause <runId>                                       # pause an active run driven by mpf serve
 mpf resume <runId> [--budget <usd>]                     # continue a paused run (and optionally raise cap)
+mpf budget <runId> <+usd|usd> [--no-resume]             # add to the cap (+30) or set it (60), then resume
+mpf status <runId>                                      # stages, spend against the cap, and what to do next
 mpf cancel <runId>                                      # cancel a running, paused, or waiting run
-mpf follow <runId>                                      # attach and stream progress from mpf serve
+mpf follow <runId>                                      # attach and stream progress from mpf serve until it settles
 mpf rerun <runId> <stageId>                             # re-run one stage and everything after it
 mpf instruct <runId> <stageId> "text"                   # queue an instruction for a stage's next worker
 ```

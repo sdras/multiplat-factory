@@ -216,7 +216,7 @@ async function runTargetStages(
     agent?: AgentFn
     beforeFixLoop?: boolean
     /** Runs after the run is created, before it starts: a place to seed events from an earlier attempt. */
-    before?: (store: SqliteRunStore, runId: string) => void
+    before?: (store: SqliteRunStore, runId: string, orch: Orchestrator) => void
   } = {},
 ) {
   const store = new SqliteRunStore(':memory:')
@@ -245,7 +245,7 @@ async function runTargetStages(
       checkpoints: { planApproval: false, beforeFixLoop: opts.beforeFixLoop ?? false },
     },
   })
-  opts.before?.(store, run.id)
+  opts.before?.(store, run.id, orch)
   // pretend analysis already happened: succeed the analysis stages and drop in the artifacts
   for (const [name, data] of [
     ['appspec', SPEC],
@@ -334,6 +334,75 @@ describe('target stages', () => {
     })
     expect(stages.get('test:android')?.status).toBe('blocked')
     expect(fixWorkers).toBe(0)
+  })
+
+  it('does not count a fix round whose worker was cut short by a pause, and rebuilds on resume', async () => {
+    const stubborn = fakeAdapter({ e2eFailRounds: 10 })
+    let orchRef: Orchestrator | undefined
+    let runId = ''
+    let fixWorkers = 0
+    const agent: AgentFn = async (o) => {
+      if (!o.resume) return stubAgent(o)
+      fixWorkers++
+      if (fixWorkers === 1) {
+        // The person pauses the run while the first fix worker is at work; the worker is aborted.
+        orchRef!.pause(runId)
+        return { ok: false, text: '', costUsd: 0, numTurns: 2, denials: 0, error: 'aborted' }
+      }
+      return stubAgent(o)
+    }
+    const { orch, store, events } = await runTargetStages(stubborn, {
+      agent,
+      before: (_store, id, o) => {
+        runId = id
+        orchRef = o
+      },
+    })
+    const spent = () =>
+      events.filter((e) => e.type === 'log' && / fix round \d\/\d spent for /.test(e.message))
+    expect(store.getRun(runId)?.status).toBe('paused')
+    expect(spent()).toHaveLength(0)
+    // Nothing ran on the aborted stage after its worker: no rebuild or retest against a dead signal.
+    expect(stubborn.calls.filter((c) => c === 'e2e')).toHaveLength(2)
+    const buildsBefore = stubborn.calls.filter((c) => c === 'build').length
+    await orch.resume(runId)
+    // Both rounds are still there, and the interrupted worker's edits were built before retesting.
+    expect(fixWorkers).toBe(3)
+    expect(spent()).toHaveLength(2)
+    expect(stubborn.calls.filter((c) => c === 'build').length).toBe(buildsBefore + 3)
+    expect(store.getStage(runId, 'test:android')?.error?.message).toMatch(/after 2 fix round/)
+  })
+
+  it('pauses for budget instead of burning fix rounds when the run has nothing left', async () => {
+    const adapter = fakeAdapter({ buildFailures: 10 })
+    let fixWorkers = 0
+    let runId = ''
+    let storeRef: SqliteRunStore | undefined
+    const agent: AgentFn = async (o) => {
+      if (o.resume) {
+        fixWorkers++
+        return stubAgent(o)
+      }
+      // By the time generation returns the run's money is gone (spent elsewhere and recorded
+      // without a pause, as when a checkpoint is answered on a run that sits at its cap).
+      const run = storeRef!.getRun(runId)!
+      storeRef!.updateRun({ ...run, costUsd: run.options.budgetUsd })
+      return { ...(await stubAgent(o)), costUsd: 0 }
+    }
+    const { store, events } = await runTargetStages(adapter, {
+      agent,
+      before: (s, id) => {
+        runId = id
+        storeRef = s
+      },
+    })
+    expect(fixWorkers).toBe(0)
+    expect(store.getStage(runId, 'build:android')?.status).toBe('paused')
+    expect(store.getStage(runId, 'build:android')?.error?.class).toBe('budget-exhausted')
+    expect(store.getRun(runId)?.status).toBe('paused')
+    expect(
+      events.filter((e) => e.type === 'log' && / fix round \d\/\d spent for /.test(e.message)),
+    ).toHaveLength(0)
   })
 
   it('starts the fix rounds over after an explicit rerun of the stage', async () => {

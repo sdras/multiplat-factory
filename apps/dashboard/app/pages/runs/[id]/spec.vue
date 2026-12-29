@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import type { AppSpec, Artifact, BehaviorSpec, Run, Stage } from '@mpf/core/schemas'
+import type { AppSpec, Artifact, BehaviorSpec } from '@mpf/core/schemas'
 
 definePageMeta({ key: (route) => route.path })
 
 const { isBoard } = useDashboardStyle()
-const project = useBoardProject()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
-const run = ref<Run>()
-const artifacts = ref<Artifact[]>([])
+// Live, like the plan page: opened while the analysis is still running, the spec, the behaviors
+// and the source screenshots appear as their stages finish instead of after a manual reload.
+const { view, error: runError } = useRunView(id)
+const artifacts = computed(() => view.value.artifacts)
 const spec = ref<AppSpec>()
 const behaviors = ref<BehaviorSpec>()
-const loaded = ref(false)
-const error = ref<string>()
+const loading = ref(0)
+const loadError = ref<string>()
+// A spec already on screen stays there while a newer artifact loads.
+const loaded = computed(() => !!view.value.run && (!!spec.value || !loading.value))
+const error = computed(() => runError.value ?? loadError.value)
 
 const latest = (kind: Artifact['kind'], pred?: (a: Artifact) => boolean) =>
   [...artifacts.value].reverse().find((a) => a.kind === kind && (!pred || pred(a)))
@@ -23,34 +27,31 @@ const screenShot = (screenId: string) =>
 const behaviorShot = (behaviorId: string) =>
   latest('source-screenshot', (a) => a.meta.behaviorId === behaviorId)
 
-onMounted(async () => {
-  try {
-    const snap = await api.get<{ run: Run; stages: Stage[]; artifacts: Artifact[] }>(`/runs/${id}`)
-    run.value = snap.run
-    project.value = {
-      id: snap.run.id,
-      name: projectName(snap.run.source.locator),
-      status: snap.run.status,
-    }
-    artifacts.value = snap.artifacts
-    const s = latest('appspec')
-    const b = latest('behaviorspec')
-    if (s) {
-      const res = await fetch(contentUrl(s))
-      if (!res.ok) throw new Error(`Could not load app spec (${res.status})`)
-      spec.value = await res.json()
-    }
-    if (b) {
-      const res = await fetch(contentUrl(b))
-      if (!res.ok) throw new Error(`Could not load behavior spec (${res.status})`)
-      behaviors.value = await res.json()
-    }
-  } catch (e) {
-    error.value = (e as Error).message
-  } finally {
-    loaded.value = true
-  }
-})
+/** Fetch an artifact's JSON whenever a newer one of its kind is recorded; the newest request wins. */
+function follow(kind: 'appspec' | 'behaviorspec', label: string, set: (value: unknown) => void) {
+  watch(
+    () => latest(kind)?.id,
+    async (artifactId) => {
+      if (!artifactId) return
+      loading.value++
+      try {
+        const res = await fetch(`${api.base}/runs/${id}/artifacts/${artifactId}/content`)
+        if (!res.ok) throw new Error(`Could not load ${label} (${res.status})`)
+        const value: unknown = await res.json()
+        if (latest(kind)?.id !== artifactId) return
+        set(value)
+        loadError.value = undefined
+      } catch (e) {
+        if (latest(kind)?.id === artifactId) loadError.value = (e as Error).message
+      } finally {
+        loading.value--
+      }
+    },
+    { immediate: true },
+  )
+}
+follow('appspec', 'app spec', (value) => (spec.value = value as AppSpec))
+follow('behaviorspec', 'behavior spec', (value) => (behaviors.value = value as BehaviorSpec))
 
 const verifiedCount = computed(
   () => behaviors.value?.behaviors.filter((b) => b.verifiedOnSource).length ?? 0,

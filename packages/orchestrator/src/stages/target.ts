@@ -65,6 +65,35 @@ function resumedWorkerCap(ctx: StageContext, budgetShare: number): number {
   )
 }
 
+/**
+ * A fix worker that failed because the stage was stopped under it (a pause, a cancel, the run
+ * reaching its budget) did not spend its round: the stage ends here, without the round's marker,
+ * so the resumed stage gives the round again instead of counting an interrupted one as used.
+ */
+function interruptedFix(
+  ctx: StageContext,
+  fix: Awaited<ReturnType<typeof runWorker>>,
+  cost: number,
+): StageOutcome | undefined {
+  if (fix.ok) return undefined
+  const latest = ctx.store.getRun(ctx.run.id) ?? ctx.run
+  if (!ctx.signal.aborted && latest.costUsd < latest.options.budgetUsd) return undefined
+  ctx.log('warn', `${FIX_INTERRUPTED} (${fix.error ?? 'stopped'}); the round is not counted`)
+  return { ...workerFailure(fix, FIX_INTERRUPTED), costUsd: cost }
+}
+
+const FIX_INTERRUPTED = 'fix worker interrupted'
+
+/** An interrupted fix worker may have left edits behind that no build has seen yet. */
+function hadInterruptedFix(ctx: StageContext): boolean {
+  return ctx.store
+    .listAllEvents(ctx.run.id)
+    .some(
+      (e) =>
+        e.stageId === ctx.stage.id && e.type === 'log' && e.message.startsWith(FIX_INTERRUPTED),
+    )
+}
+
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
@@ -373,6 +402,8 @@ export function buildStage(config: MpfConfig, deps: TargetDeps = {}): StageRunne
         )
         cost += fix.costUsd
         sessionId = fix.sessionId ?? sessionId
+        const interrupted = interruptedFix(ctx, fix, cost)
+        if (interrupted) return interrupted
         ctx.log('info', `build fix round ${round + 1}/${maxRounds} spent for ${target}`)
         if (!fix.ok) ctx.log('warn', `fix worker did not finish cleanly: ${fix.error}`)
       }
@@ -404,8 +435,10 @@ export function testStage(config: MpfConfig, deps: TargetDeps = {}): StageRunner
       let sessionId = sessionOf(ctx, target)
       const finish = (r: TestOutcome): TestResult => ({ ...r, stageId: ctx.stage.id, target })
 
+      // A fix worker cut short by a pause counts for no round, yet its edits need a build.
+      const unbuiltEdits = hadInterruptedFix(ctx)
       for (let round = spentFixRounds(ctx, 'test'); round <= maxRounds; round++) {
-        if (round > 0) {
+        if (round > 0 || unbuiltEdits) {
           const rebuilt = await ctx.lanes.run(buildLane, () => adapter.build(tctx))
           ctx.emit({
             type: 'build.result',
@@ -602,6 +635,8 @@ export function testStage(config: MpfConfig, deps: TargetDeps = {}): StageRunner
         )
         cost += fix.costUsd
         sessionId = fix.sessionId ?? sessionId
+        const interrupted = interruptedFix(ctx, fix, cost)
+        if (interrupted) return interrupted
         ctx.log('info', `test fix round ${round + 1}/${maxRounds} spent for ${target}`)
       }
       return {

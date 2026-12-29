@@ -8,7 +8,8 @@ const { isBoard } = useDashboardStyle()
 const route = useRoute()
 const id = String(route.params.id)
 const api = useApi()
-const { view, connected, workerActive, lastEventAt, error, reload } = useRunView(id)
+const { view, connected, hydrating, workerActive, lastEventAt, error, reload, refresh } =
+  useRunView(id)
 const { now } = useClock(1000)
 const selected = ref<string>()
 const instruction = ref('')
@@ -89,9 +90,14 @@ const isOrphaned = computed(
     !workerActive.value,
 )
 const canPause = computed(() => run.value?.status === 'running' && workerActive.value)
-const canResume = computed(() => run.value?.status === 'paused' || isOrphaned.value)
+/** Spent up to the cap: only more budget moves the run on, so a bare Resume is not offered. */
+const atBudgetCap = computed(() => !!run.value && run.value.costUsd >= run.value.options.budgetUsd)
+const canResume = computed(
+  () => (run.value?.status === 'paused' || isOrphaned.value) && !atBudgetCap.value,
+)
 const deckActivity = computed(() => {
   if (!connected.value) return { status: 'warn', label: 'reconnecting' }
+  if (hydrating.value) return { status: 'pending', label: 'loading history' }
   if (isOrphaned.value) return { status: 'warn', label: 'worker stopped' }
   if (run.value?.status === 'running' && workerActive.value) {
     return { status: 'running', label: `active · ${relativeAge(lastEventAt.value, now.value)}` }
@@ -118,10 +124,16 @@ async function act(path: string, body?: unknown): Promise<boolean> {
   actionError.value = undefined
   acting.value = true
   try {
-    await api.post(`/runs/${id}${path}`, body)
+    // Control actions answer at once; a longer wait means the server is not there.
+    const res = await api.post<{ active?: boolean }>(`/runs/${id}${path}`, body, 15_000)
+    // The answer says whether a worker is on the run now; without it, ask.
+    if (typeof res?.active === 'boolean') workerActive.value = res.active
+    else void refresh()
     return true
   } catch (e) {
     actionError.value = (e as Error).message
+    // A refused action often means the page was behind (the run moved on elsewhere).
+    void refresh()
     return false
   } finally {
     acting.value = false
@@ -169,6 +181,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
         :view="view"
         :connected="connected"
         :worker-active="workerActive"
+        :hydrating="hydrating"
         :last-event-at="lastEventAt"
         :elapsed="elapsed"
         :acting="acting"
@@ -361,7 +374,10 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
                 <span class="body">{{ current.error.message }}</span>
               </div>
               <p v-if="current?.skipReason" class="hint">Skipped: {{ current.skipReason }}</p>
-              <TranscriptList :items="transcript" empty="Nothing yet for this stage." />
+              <TranscriptList
+                :items="transcript"
+                :empty="hydrating ? 'Loading this run’s history…' : 'Nothing yet for this stage.'"
+              />
               <div v-if="steerable" class="row" style="gap: 8px; flex-wrap: nowrap">
                 <label for="instruct" class="sr-only">Send an instruction to this worker</label>
                 <input
@@ -371,14 +387,23 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
                   placeholder="Send an instruction to this worker"
                   @keyup.enter="sendInstruction"
                 />
-                <button class="btn" type="button" @click="sendInstruction">
+                <button
+                  class="btn"
+                  type="button"
+                  :disabled="acting || !instruction.trim()"
+                  @click="sendInstruction"
+                >
                   <UiIcon name="send" />Send
                 </button>
               </div>
             </div>
             <div class="pane log-pane">
               <PanelTitle title="Run log" />
-              <TranscriptList :items="runLog" compact empty="No run-level messages yet." />
+              <TranscriptList
+                :items="runLog"
+                compact
+                :empty="hydrating ? 'Loading this run’s history…' : 'No run-level messages yet.'"
+              />
             </div>
           </div>
 
@@ -404,7 +429,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
                   <button
                     class="btn"
                     type="button"
-                    :disabled="!rerunnable"
+                    :disabled="!rerunnable || acting"
                     @click="act(`/stages/${current.id}/rerun`)"
                   >
                     <UiIcon name="refresh" />Re-run this stage
@@ -475,7 +500,7 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
                   </tr>
                 </tbody>
               </table>
-              <p v-else class="hint">No results yet.</p>
+              <p v-else class="hint">{{ hydrating ? 'Loading…' : 'No results yet.' }}</p>
             </div>
 
             <div class="pane">
@@ -493,7 +518,9 @@ const artifactUrl = (aid: string) => `${api.base}/runs/${id}/artifacts/${aid}/co
                 </div>
                 <div class="small dim">{{ v.summary }}</div>
               </div>
-              <p v-if="!view.verdicts.length" class="hint">No verdicts yet.</p>
+              <p v-if="!view.verdicts.length" class="hint">
+                {{ hydrating ? 'Loading…' : 'No verdicts yet.' }}
+              </p>
             </div>
 
             <div class="pane">

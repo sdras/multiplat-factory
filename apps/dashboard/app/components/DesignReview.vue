@@ -17,6 +17,8 @@ const entry = computed(() =>
 const targets = computed(() => review.state.value?.run.targets ?? [])
 onMounted(async () => {
   dialog.value?.showModal()
+  // An error left by an earlier chat action does not belong to this dialog.
+  review.fail('')
   await review.refresh()
   target.value = targets.value.includes('web') ? 'web' : (targets.value[0] ?? 'web')
 })

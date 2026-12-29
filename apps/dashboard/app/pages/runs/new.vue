@@ -43,6 +43,12 @@ const form = reactive({
 const error = ref<string>()
 const busy = ref(false)
 
+/** `fetch` rejects with a TypeError ("Failed to fetch") when the daemon is not listening. */
+const describe = (e: unknown) =>
+  e instanceof TypeError
+    ? 'Cannot reach the Factory server. Start it with `mpf serve`, then try again.'
+    : (e as Error).message
+
 onMounted(async () => {
   if (typeof route.query.from === 'string') {
     prefilling.value = true
@@ -68,7 +74,7 @@ onMounted(async () => {
       form.model = snap.run.options.models?.generate ?? ''
       form.cheapModel = snap.run.options.models?.cheap ?? ''
     } catch (e) {
-      prefillError.value = `Couldn’t load the previous run: ${(e as Error).message}`
+      prefillError.value = `Couldn’t load the previous run: ${describe(e)}`
     } finally {
       prefilling.value = false
     }
@@ -78,7 +84,7 @@ onMounted(async () => {
     doctor.value = await api.get('/doctor')
     if (!health.value?.realPipeline) form.fake = true
   } catch (e) {
-    error.value = (e as Error).message
+    error.value = describe(e)
   }
 })
 
@@ -218,9 +224,10 @@ async function submit() {
         fake: form.fake,
       },
     })
-    router.push(`/runs/${run.id}`)
+    // Stay busy until the run page has taken over, or a second click starts a second run.
+    await router.push(`/runs/${run.id}`)
   } catch (e) {
-    error.value = (e as Error).message
+    error.value = describe(e)
   } finally {
     busy.value = false
   }

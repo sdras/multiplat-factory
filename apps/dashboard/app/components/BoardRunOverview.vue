@@ -5,6 +5,7 @@ const props = defineProps<{
   view: RunView
   connected: boolean
   workerActive: boolean
+  hydrating?: boolean
   lastEventAt?: string
   elapsed: string
   acting?: boolean
@@ -23,10 +24,9 @@ const budgetStage = computed(() =>
       (s.status === 'paused' || s.status === 'blocked' || s.status === 'failed'),
   ),
 )
+const spentCap = computed(() => run.value.costUsd >= run.value.options.budgetUsd)
 const atBudgetCap = computed(
-  () =>
-    Boolean(budgetStage.value) ||
-    (run.value.status === 'paused' && run.value.costUsd >= run.value.options.budgetUsd),
+  () => Boolean(budgetStage.value) || (run.value.status === 'paused' && spentCap.value),
 )
 const shouldResumeOnTopUp = computed(
   () => run.value.status === 'paused' || Boolean(budgetStage.value),
@@ -126,6 +126,7 @@ const activityIndicator = computed(() => {
     return { status: 'running', label: `Working · last update ${age}` }
   }
   if (run.value.status === 'paused') return { status: 'paused', label: 'Stopped · not spending' }
+  if (props.hydrating) return { status: 'pending', label: 'Loading history…' }
   return { status: 'ok', label: 'Server connected' }
 })
 /** The last things that happened, newest first, read off the stages' own timestamps so no log needs opening. */
@@ -156,7 +157,9 @@ const statusDescription = computed(() => {
     failed:
       'The run stopped because a step failed. Open the details below to review the error and available controls.',
     waiting_human: 'The run needs your input. Review the request below to continue.',
-    paused: 'The build is paused and not running. Click Resume whenever you’re ready to continue.',
+    paused: atBudgetCap.value
+      ? 'The build stopped at its spending limit and is not running. Add budget to continue.'
+      : 'The build is paused and not running. Click Resume whenever you’re ready to continue.',
     cancelled: 'The run was cancelled. Its results and logs are still available below.',
   }[run.value.status]
 })
@@ -185,7 +188,7 @@ const statusDescription = computed(() => {
       >
         <UiIcon name="pause" />Pause</button
       ><button
-        v-if="run.status === 'paused' || isOrphaned"
+        v-if="(run.status === 'paused' || isOrphaned) && !spentCap"
         class="btn primary"
         type="button"
         :disabled="acting"

@@ -1,3 +1,6 @@
+// The daemon the dev server proxies to; `MPF_API_URL` points it at one on another port.
+const apiTarget = (process.env.MPF_API_URL ?? 'http://127.0.0.1:4310').replace(/\/+$/, '')
+
 export default defineNuxtConfig({
   compatibilityDate: '2026-09-01',
   ssr: false,
@@ -13,7 +16,7 @@ export default defineNuxtConfig({
   nitro: {
     devProxy: {
       // Preserve the browser's Host header so same-origin CSRF checks on the API match Origin.
-      '/api': { target: 'http://127.0.0.1:4310/api', changeOrigin: false },
+      '/api': { target: `${apiTarget}/api`, changeOrigin: false },
     },
   },
   app: {

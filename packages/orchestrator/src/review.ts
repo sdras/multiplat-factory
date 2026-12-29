@@ -59,8 +59,18 @@ export function allEvents(store: RunStore, runId: string): Event[] {
 }
 /** Resolve only registered files inside the run, including symlink containment. */
 export function artifactFile(run: Run, artifact: Artifact): string {
-  const root = realpathSync(run.runDir)
-  const path = realpathSync(resolve(root, artifact.relPath))
+  let root: string
+  let path: string
+  try {
+    root = realpathSync(run.runDir)
+    path = realpathSync(resolve(root, artifact.relPath))
+  } catch {
+    // A raw ENOENT with the machine path would reach the user as a 500.
+    throw new ReviewError(
+      `A file recorded for this version is no longer on disk (${artifact.relPath}).`,
+      404,
+    )
+  }
   const rel = relative(root, path)
   if (rel.startsWith('..') || isAbsolute(rel))
     throw new ReviewError('Artifact is outside this version.', 400)
@@ -102,6 +112,15 @@ export class ProjectReview {
         status,
         targets,
       })),
+    }
+  }
+  /** A registered file's path, or nothing when it has since been removed from disk. */
+  private fileIfPresent(run: Run, artifact: Artifact): string | undefined {
+    try {
+      return artifactFile(run, artifact)
+    } catch (err) {
+      if (err instanceof ReviewError && err.status === 404) return undefined
+      throw err
     }
   }
   private emit(entry: ReviewEntry) {
@@ -333,10 +352,12 @@ export class ProjectReview {
         const contextFiles = artifacts
           .filter((a) => ['appspec', 'portplan', 'behaviorspec', 'run-report'].includes(a.kind))
           .slice(-6)
-          .map((a) => ({
-            kind: a.kind,
-            content: readFileSync(artifactFile(run, a), 'utf8').slice(0, 24000),
-          }))
+          .flatMap((a) => {
+            const file = this.fileIfPresent(run, a)
+            return file
+              ? [{ kind: a.kind, content: readFileSync(file, 'utf8').slice(0, 24000) }]
+              : []
+          })
         const feedback = entries
           .filter((e) => e.kind === 'feedback' && data.context.feedbackIds.includes(e.id))
           .map((e) => {
@@ -344,8 +365,9 @@ export class ProjectReview {
             const owner = this.run(e.runId)
             const snapshot = this.deps.store
               .listArtifacts(owner.id)
-              .find((a) => a.id === e.snapshotId)!
-            return { ...e, imagePath: artifactFile(owner, snapshot) }
+              .find((a) => a.id === e.snapshotId)
+            const imagePath = snapshot && this.fileIfPresent(owner, snapshot)
+            return imagePath ? { ...e, imagePath } : e
           })
         const screenshots = designMode
           ? artifacts
@@ -355,11 +377,10 @@ export class ProjectReview {
                   (a.kind === 'target-screenshot' && a.meta.target === designTarget),
               )
               .slice(-4)
-              .map((a) => ({
-                screenId: a.meta.screenId,
-                kind: a.kind,
-                imagePath: artifactFile(run, a),
-              }))
+              .flatMap((a) => {
+                const imagePath = this.fileIfPresent(run, a)
+                return imagePath ? [{ screenId: a.meta.screenId, kind: a.kind, imagePath }] : []
+              })
           : []
         const readRoots = feedback.flatMap((e) =>
           'imagePath' in e ? [dirname(String(e.imagePath))] : [],
@@ -422,9 +443,17 @@ export class ProjectReview {
           throw new ReviewError(
             result.error ?? 'The model could not finish this reply. Your message is saved.',
           )
-        reply = designMode
-          ? DesignReply.parse(result.structured)
-          : ChatReply.parse(result.structured)
+        // A reply off the schema would otherwise surface as a list of zod paths.
+        const parsed = designMode
+          ? DesignReply.safeParse(result.structured)
+          : ChatReply.safeParse(result.structured)
+        if (!parsed.success)
+          throw new ReviewError(
+            designMode
+              ? 'The model did not return three usable design options. Try again.'
+              : 'The model’s reply was not in the expected format. Your message is saved; send it again to retry.',
+          )
+        reply = parsed.data
       }
       if ('options' in reply) {
         this.emit({
@@ -493,6 +522,27 @@ export class ProjectReview {
     if (!stages.some((s) => s.id === 'observe' && ['succeeded', 'skipped'].includes(s.status)))
       throw new ReviewError('Source analysis must finish before creating a revision.')
     const roots = proposal.kind === 'plan' ? ['plan'] : proposal.targets.map((t) => `generate:${t}`)
+    // Everything that can refuse the revision is checked before the new version exists; a late
+    // refusal used to leave a cancelled version (and a copy of the source) behind on every try.
+    const upstream = new Set([
+      'ingest',
+      'inventory',
+      'spec',
+      'behaviors',
+      'observe',
+      ...(proposal.kind === 'revision'
+        ? ['plan', 'core.extract', 'core.vectors', 'core.build']
+        : []),
+    ])
+    const unfinished = stages.find(
+      (s) => upstream.has(s.kind) && !['succeeded', 'skipped', 'waiting_human'].includes(s.status),
+    )
+    if (unfinished)
+      throw new ReviewError(`Finish ${unfinished.kind} before applying this revision.`)
+    const carried = this.deps.store
+      .listArtifacts(parent.id)
+      .filter((a) => upstream.has(a.stageId) && a.mime !== 'inode/directory')
+      .map((artifact) => ({ artifact, source: artifactFile(parent, artifact) }))
     const feedback = this.entries(id).filter(
       (e) => e.kind === 'feedback' && entry.feedbackIds.includes(e.id),
     )
@@ -553,9 +603,10 @@ export class ProjectReview {
       const previousPlan = this.deps.store
         .listArtifacts(parent.id)
         .findLast((a) => a.kind === 'portplan')
-      if (previousPlan) {
+      const previousPlanFile = previousPlan && this.fileIfPresent(parent, previousPlan)
+      if (previousPlanFile) {
         const dest = join(evidenceDir, 'previous-plan.json')
-        copyFileSync(artifactFile(parent, previousPlan), dest)
+        copyFileSync(previousPlanFile, dest)
         evidence.push(
           `Previous plan: ${dest}. Preserve decisions unrelated to the requested revision.`,
         )
@@ -563,9 +614,15 @@ export class ProjectReview {
       for (const f of feedback) {
         if (f.kind !== 'feedback') continue
         const owner = this.run(f.runId)
-        const snapshot = this.deps.store.listArtifacts(f.runId).find((a) => a.id === f.snapshotId)!
+        const snapshot = this.deps.store.listArtifacts(f.runId).find((a) => a.id === f.snapshotId)
+        const image = snapshot && this.fileIfPresent(owner, snapshot)
+        if (!snapshot || !image) {
+          // The note still counts when its screenshot has been removed from disk.
+          evidence.push(`Feedback on ${f.screenId} (screenshot unavailable): ${f.text}`)
+          continue
+        }
         const dest = join(evidenceDir, basename(snapshot.relPath))
-        copyFileSync(artifactFile(owner, snapshot), dest)
+        copyFileSync(image, dest)
         evidence.push(
           `Read screenshot ${dest}. Feedback: ${f.text}. Marks (normalized 0–1): ${JSON.stringify(f.marks)}`,
         )
@@ -606,20 +663,8 @@ export class ProjectReview {
       }
       this.deps.store.updateRun(withEvidence)
       this.deps.bus.emit(child.id, undefined, { type: 'run.status', run: withEvidence })
-      const upstream = new Set([
-        'ingest',
-        'inventory',
-        'spec',
-        'behaviors',
-        'observe',
-        ...(proposal.kind === 'revision'
-          ? ['plan', 'core.extract', 'core.vectors', 'core.build']
-          : []),
-      ])
       for (const s of stages) {
         if (!upstream.has(s.kind)) continue
-        if (!['succeeded', 'skipped', 'waiting_human'].includes(s.status))
-          throw new ReviewError(`Finish ${s.kind} before applying this revision.`)
         const copied = {
           ...s,
           runId: child.id,
@@ -631,9 +676,7 @@ export class ProjectReview {
         this.deps.store.upsertStage(copied)
         this.deps.bus.emit(child.id, copied.id, { type: 'stage.status', stage: copied })
       }
-      for (const a of this.deps.store.listArtifacts(parent.id)) {
-        if (!upstream.has(a.stageId) || a.mime === 'inode/directory') continue
-        const source = artifactFile(parent, a)
+      for (const { artifact: a, source } of carried) {
         const dest = resolve(child.runDir, a.relPath)
         if (relative(child.runDir, dest).startsWith('..'))
           throw new ReviewError('Invalid artifact path.')

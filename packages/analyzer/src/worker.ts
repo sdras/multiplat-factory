@@ -219,6 +219,16 @@ export async function runWorker(
     Math.min(floor, remaining),
     Math.min(remaining, latestRun.options.budgetUsd * opts.budgetShare),
   )
+  const spent = `$${latestRun.costUsd.toFixed(2)} of its $${latestRun.options.budgetUsd.toFixed(2)} budget`
+  // Nothing left to spend, or the stage was stopped (a pause, a cancel, a rerun): starting a
+  // worker now would either run with a cap of zero or be killed at once. Say so without a call.
+  if (ctx.signal.aborted || remaining <= 0) {
+    const error = ctx.signal.aborted
+      ? 'aborted before the worker started'
+      : `run budget exhausted: the run has spent ${spent}`
+    ctx.log('warn', `worker not started: ${error}`)
+    return { ok: false, text: '', costUsd: 0, numTurns: 0, denials: 0, error }
+  }
   const readOnly = opts.readOnly ?? READ_ONLY_STAGES.has(ctx.stage.kind)
   const bashAllow = opts.bashAllow ?? READ_ONLY_BASH
   const base = defaultPolicy(opts.cwd, opts.readDirs)
@@ -226,7 +236,7 @@ export async function runWorker(
     'info',
     `worker: ${model} (effort ${effort}, budget cap ${maxBudgetUsd.toFixed(2)}${readOnly ? ', read-only' : ''})`,
   )
-  const result = await agent({
+  const raw = await agent({
     prompt: opts.prompt,
     systemPrompt: opts.systemPrompt,
     cwd: opts.cwd,
@@ -272,12 +282,28 @@ export async function runWorker(
       }
     },
   })
+  // A worker that ran out of money ran out of its own allowance, which is usually far below what
+  // the run has left; the message says both so "budget" is not read as the run's cap.
+  const result: AgentRunResult =
+    !raw.ok && /budget/i.test(raw.error ?? '')
+      ? {
+          ...raw,
+          error: `${raw.error}: this worker's allowance was $${maxBudgetUsd.toFixed(2)}, and the run had spent ${spent} when it started`,
+        }
+      : raw
   // A resumed session reports the whole session's spend, not just this call's (Claude Code
   // 2.1.277+ restores totals from the transcript). Charge the run only for what is new.
   const sessionTotal = result.costUsd
   const known = opts.resume ? (readSessionLedger(run.runDir)[opts.resume] ?? 0) : 0
   const incremental = opts.resume && sessionTotal >= known ? sessionTotal - known : sessionTotal
-  if (result.sessionId) writeSessionLedger(run.runDir, result.sessionId, sessionTotal)
+  // The ledger only ever grows: a call that was aborted or threw reports no total at all, and
+  // writing that zero would make the next resume charge the whole session a second time.
+  if (result.sessionId)
+    writeSessionLedger(
+      run.runDir,
+      result.sessionId,
+      Math.max(sessionTotal, readSessionLedger(run.runDir)[result.sessionId] ?? 0),
+    )
   ctx.chargeCost(incremental)
   ctx.log(
     'info',

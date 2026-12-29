@@ -47,6 +47,9 @@ const BudgetBody = z
     message: 'provide budgetUsd or addUsd',
   })
 
+/** How long a control request waits to learn that the run could not be picked up at all. */
+const EARLY_FAILURE_MS = 150
+
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono()
   const api = new Hono()
@@ -59,6 +62,32 @@ export function createApp(deps: AppDeps): Hono {
         message: `${label}: ${(err as Error).message}`,
       })
     })
+  }
+
+  /**
+   * Start work that outlives the request, but hold the answer for a moment: a run that cannot be
+   * driven at all (another process holds it, the store refuses) fails within milliseconds, and
+   * the caller should hear that as an error instead of an `ok` followed by nothing happening.
+   */
+  const launch = async (runId: string, label: string, work: Promise<void>): Promise<void> => {
+    let failed: Error | undefined
+    let settledEarly = false
+    const watched = work.then(
+      () => {},
+      (err: unknown) => {
+        const error = err instanceof Error ? err : new Error(String(err))
+        if (!settledEarly) failed = error
+        else
+          deps.bus.emit(runId, undefined, {
+            type: 'log',
+            level: 'error',
+            message: `${label}: ${error.message}`,
+          })
+      },
+    )
+    await Promise.race([watched, new Promise((r) => setTimeout(r, EARLY_FAILURE_MS))])
+    settledEarly = true
+    if (failed) throw failed
   }
 
   api.use('*', async (c, next) => {
@@ -125,7 +154,8 @@ export function createApp(deps: AppDeps): Hono {
   api.get('/stages/catalog', (c) => c.json(STAGE_CATALOG))
 
   api.get('/runs', (c) => {
-    const runs = deps.store.listRuns(Number(c.req.query('limit') ?? 100))
+    const limit = Number(c.req.query('limit') ?? 100)
+    const runs = deps.store.listRuns(Number.isInteger(limit) && limit > 0 ? limit : 100)
     if (c.req.query('include') === 'stages') {
       const stages = Object.fromEntries(runs.map((r) => [r.id, deps.store.listStages(r.id)]))
       const activeIds = runs.filter((r) => deps.orchestrator.isActive(r.id)).map((r) => r.id)
@@ -148,7 +178,13 @@ export function createApp(deps: AppDeps): Hono {
         501,
       )
     }
-    const run = deps.orchestrator.createRun(parsed.data)
+    let run
+    try {
+      run = deps.orchestrator.createRun(parsed.data)
+    } catch (err) {
+      // A configuration the run cannot start with (a provider with no model for a role, …).
+      return c.json({ error: (err as Error).message }, 400)
+    }
     runBackground(run.id, 'scheduler crashed', deps.orchestrator.start(run.id))
     return c.json(run, 201)
   })
@@ -178,28 +214,46 @@ export function createApp(deps: AppDeps): Hono {
         lastSeq = e.seq
         await stream.writeSSE({ id: String(e.seq), event: e.type, data: JSON.stringify(e) })
       }
-      // A long run has more events than one page; replay all of them before streaming live ones.
-      for (const e of deps.store.listAllEvents(id, lastSeq)) await send(e)
-      const queue: Promise<void>[] = []
+      // Subscribe before reading the log and hold live events until the replay is out, so nothing
+      // emitted in between is lost and nothing arrives ahead of the history it follows.
+      let replaying = true
+      const held: { seq: number; type: string }[] = []
+      let chain = Promise.resolve()
       const unsubscribe = deps.bus.subscribe(id, (e) => {
-        queue.push(send(e))
+        if (replaying) held.push(e)
+        else chain = chain.then(() => send(e)).catch(() => {})
       })
-      const sendHeartbeat = () =>
-        stream.writeSSE({
-          event: 'ping',
-          data: JSON.stringify({ ts: Date.now(), active: deps.orchestrator.isActive(id) }),
+      const state = () => ({ ts: Date.now(), active: deps.orchestrator.isActive(id), lastSeq })
+      let ping: ReturnType<typeof setInterval> | undefined
+      try {
+        // A long run has more events than one page; replay all of them before streaming live ones.
+        for (const e of deps.store.listAllEvents(id, lastSeq)) await send(e)
+        for (const e of held) await send(e)
+        replaying = false
+        held.length = 0
+        // `ready` marks the end of the history: a client holds its view back until here instead
+        // of rendering every past state of the run on the way to the current one.
+        await stream.writeSSE({ event: 'ready', data: JSON.stringify(state()) })
+        ping = setInterval(() => {
+          chain = chain
+            .then(() => stream.writeSSE({ event: 'ping', data: JSON.stringify(state()) }))
+            .catch(() => {})
+        }, 15_000)
+        await new Promise<void>((resolve) => {
+          stream.onAbort(() => resolve())
         })
-      await sendHeartbeat()
-      const ping = setInterval(() => {
-        void sendHeartbeat()
-      }, 15_000)
-      await new Promise<void>((resolve) => {
-        stream.onAbort(() => resolve())
-      })
-      clearInterval(ping)
-      unsubscribe()
-      await Promise.allSettled(queue)
+      } finally {
+        clearInterval(ping)
+        unsubscribe()
+      }
     })
+  })
+
+  /** What a control request answers with: the run as it is now and whether this process drives it. */
+  const controlled = (id: string) => ({
+    ok: true,
+    run: deps.store.getRun(id),
+    active: deps.orchestrator.isActive(id),
   })
 
   const control = (action: 'pause' | 'resume' | 'cancel') =>
@@ -217,8 +271,8 @@ export function createApp(deps: AppDeps): Hono {
       try {
         if (action === 'pause') deps.orchestrator.pause(id)
         else if (action === 'cancel') deps.orchestrator.cancel(id)
-        else runBackground(id, 'resume failed', deps.orchestrator.resume(id, resumeOpts))
-        return c.json({ ok: true, run: deps.store.getRun(id) })
+        else await launch(id, 'resume failed', deps.orchestrator.resume(id, resumeOpts))
+        return c.json(controlled(id))
       } catch (err) {
         return c.json({ error: (err as Error).message }, 409)
       }
@@ -233,23 +287,34 @@ export function createApp(deps: AppDeps): Hono {
     const parsed = BudgetBody.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success)
       return c.json({ error: 'budget must be greater than $0 and at most $500' }, 400)
+    let run
     try {
-      const run = deps.orchestrator.setBudget(id, {
+      run = deps.orchestrator.setBudget(id, {
         budgetUsd: parsed.data.budgetUsd,
         addUsd: parsed.data.addUsd,
       })
-      const canResumeAfterBudget =
-        run.status === 'paused' ||
-        deps.store
-          .listStages(id)
-          .some((s) => s.status === 'blocked' && s.error?.class === 'budget-exhausted')
-      if (parsed.data.resume && canResumeAfterBudget) {
-        runBackground(id, 'resume failed', deps.orchestrator.resume(id))
-      }
-      return c.json({ ok: true, run: deps.store.getRun(id) })
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400)
     }
+    const stages = deps.store.listStages(id)
+    // "Add and resume" continues anything the top-up can unblock: a paused run, a stage that
+    // stopped at the old cap, or a run left without a driver.
+    const canResumeAfterBudget =
+      run.status === 'paused' ||
+      stages.some((s) => s.status === 'blocked' && s.error?.class === 'budget-exhausted') ||
+      ((run.status === 'running' || run.status === 'queued') && !deps.orchestrator.isActive(id))
+    if (parsed.data.resume && canResumeAfterBudget) {
+      try {
+        await launch(id, 'resume failed', deps.orchestrator.resume(id))
+      } catch (err) {
+        // The budget did go up; say so along with why the run did not continue.
+        return c.json(
+          { error: `Budget raised, but the run did not resume: ${(err as Error).message}` },
+          409,
+        )
+      }
+    }
+    return c.json(controlled(id))
   })
 
   api.post('/runs/:id/stages/:sid/answer', async (c) => {
@@ -258,12 +323,12 @@ export function createApp(deps: AppDeps): Hono {
     const parsed = Answer.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: 'choice required' }, 400)
     try {
-      runBackground(
+      await launch(
         id,
         'answer failed',
         deps.orchestrator.answer(id, c.req.param('sid'), parsed.data.choice, parsed.data.note),
       )
-      return c.json({ ok: true })
+      return c.json(controlled(id))
     } catch (err) {
       return c.json({ error: (err as Error).message }, 409)
     }
@@ -282,16 +347,19 @@ export function createApp(deps: AppDeps): Hono {
     }
   })
 
-  api.post('/runs/:id/stages/:sid/rerun', (c) => {
+  api.post('/runs/:id/stages/:sid/rerun', async (c) => {
     const id = c.req.param('id')
     if (!deps.store.getRun(id)) return c.json({ error: 'not found' }, 404)
     try {
-      runBackground(id, 'rerun failed', deps.orchestrator.rerun(id, c.req.param('sid')))
-      return c.json({ ok: true })
+      await launch(id, 'rerun failed', deps.orchestrator.rerun(id, c.req.param('sid')))
+      return c.json(controlled(id))
     } catch (err) {
       return c.json({ error: (err as Error).message }, 409)
     }
   })
+
+  // Anything a route did not expect still answers in JSON, so clients can show the message.
+  api.onError((err, c) => c.json({ error: err.message || 'internal error' }, 500))
 
   api.route('/', reviewRoutes(deps))
   api.all('*', (c) => c.json({ error: 'not found' }, 404))

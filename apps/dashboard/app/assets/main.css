@@ -1088,6 +1088,9 @@ td.num {
   display: flex;
   flex-direction: column;
   margin-top: 4px;
+  min-width: 0;
+  /* Bars are placed inside the track; this is the backstop while the track is being measured. */
+  overflow: hidden;
 }
 .lane {
   display: grid;
@@ -1119,12 +1122,14 @@ td.num {
 .lane .track {
   position: relative;
   height: 40px;
+  min-width: 0;
 }
 .bar {
   position: absolute;
   top: 7px;
   height: 26px;
-  min-width: 14px;
+  min-width: 0;
+  box-sizing: border-box;
   border-radius: 2px;
   display: flex;
   align-items: center;
@@ -1152,6 +1157,18 @@ td.num {
 .bar .name {
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+.bar .lamp {
+  flex: none;
+}
+/* A bar too narrow for its name shows its lamp alone; the name is in its tooltip and label. */
+.bar.tight {
+  padding: 0;
+  justify-content: center;
+}
+.bar.tight .name {
+  display: none;
 }
 .bar.st-running {
   background: rgba(255, 122, 26, 0.14);
@@ -1194,6 +1211,16 @@ td.num {
 }
 .axis .track {
   position: relative;
+  min-width: 0;
+}
+.axis .axis-note {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 22px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tick {
   position: absolute;
@@ -1218,8 +1245,9 @@ td.num {
 }
 .cursor {
   position: absolute;
-  top: 0;
+  /* The axis is the last row: the line runs from the top of the first lane down to it. */
   bottom: 22px;
+  height: 100vh;
   width: 1px;
   background: var(--accent);
   pointer-events: none;

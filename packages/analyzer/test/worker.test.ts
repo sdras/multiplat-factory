@@ -116,6 +116,88 @@ describe('runWorker cost accounting', () => {
   })
 })
 
+describe('runWorker budget and interruption', () => {
+  const base = (runDir: string) => ({
+    role: 'generate' as const,
+    budgetShare: 0.35,
+    cwd: runDir,
+    systemPrompt: 's',
+    prompt: 'p',
+  })
+
+  it('keeps the session ledger when a resumed call is aborted, so the next resume is charged once', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'mpf-worker-'))
+    const ctx = contextFor(runDir)
+    const charged: number[] = []
+    ctx.chargeCost = (usd) => void charged.push(usd)
+    // 12.00 for the first session; the resumed call is aborted and reports nothing (the SDK
+    // throws before its result message); the next resume reports the whole session: 19.00.
+    const replies = [
+      result(12, 'sess-3'),
+      { ...result(0, 'sess-3'), ok: false, error: 'aborted' },
+      result(19, 'sess-3'),
+    ]
+    const agent: AgentFn = async () => replies.shift()!
+    await runWorker(ctx, base(runDir), agent)
+    const aborted = await runWorker(ctx, { ...base(runDir), resume: 'sess-3' }, agent)
+    expect(aborted.costUsd).toBe(0)
+    expect(readSessionLedger(runDir)).toEqual({ 'sess-3': 12 })
+    const next = await runWorker(ctx, { ...base(runDir), resume: 'sess-3' }, agent)
+    expect(next.costUsd).toBeCloseTo(7)
+    expect(charged.reduce((a, b) => a + b, 0)).toBeCloseTo(19)
+  })
+
+  it('does not start a worker when the run has nothing left, and reports it as a budget failure', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'mpf-worker-'))
+    const ctx = contextFor(runDir)
+    ctx.run.costUsd = 30
+    let calls = 0
+    const agent: AgentFn = async () => {
+      calls++
+      return result(1, 'sess-4')
+    }
+    const out = await runWorker(ctx, base(runDir), agent)
+    expect(calls).toBe(0)
+    expect(out.ok).toBe(false)
+    expect(out.error).toMatch(
+      /run budget exhausted: the run has spent \$30\.00 of its \$30\.00 budget/,
+    )
+    expect(workerFailure(out, 'x').error.class).toBe('budget-exhausted')
+  })
+
+  it('does not start a worker for a stage that was already stopped', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'mpf-worker-'))
+    const controller = new AbortController()
+    const ctx = { ...contextFor(runDir), signal: controller.signal }
+    controller.abort('paused')
+    let calls = 0
+    const agent: AgentFn = async () => {
+      calls++
+      return result(1, 'sess-5')
+    }
+    const out = await runWorker(ctx, base(runDir), agent)
+    expect(calls).toBe(0)
+    expect(out.ok).toBe(false)
+    expect(workerFailure(out, 'x').error.class).toBe('llm-error')
+  })
+
+  it("says a worker ran out of its own allowance, not the run's budget", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'mpf-worker-'))
+    const ctx = contextFor(runDir)
+    ctx.run.costUsd = 8.2
+    const agent: AgentFn = async () => ({
+      ...result(5.3, 'sess-6'),
+      ok: false,
+      error: 'error_max_budget_usd',
+    })
+    const out = await runWorker(ctx, { ...base(runDir), budgetShare: 0.175 }, agent)
+    expect(out.error).toBe(
+      "error_max_budget_usd: this worker's allowance was $5.25, and the run had spent $8.20 of its $30.00 budget when it started",
+    )
+    expect(workerFailure(out, 'x').error.class).toBe('budget-exhausted')
+  })
+})
+
 describe('READ_ONLY_BASH', () => {
   const allowed = (cmd: string) => READ_ONLY_BASH.some((re) => re.test(cmd))
   it('lets workers read logs with the usual text tools but not edit with sed', () => {
